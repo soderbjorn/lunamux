@@ -19,9 +19,10 @@
  *         Rendered first, and only shown when running inside the bundled
  *         Electron app ([isElectronClient]) — the dialog opens on the
  *         server's desktop, which a remote browser can't see.
- *       - **"Themes"** / **"Appearance"** — open the toolkit's Appearance
- *         pane on its Themes / Appearance tab (via
+ *       - **"Themes"** / **"Appearance"** / **"Fonts"** / **"Behaviour"** —
+ *         open the toolkit's Appearance pane on that tab (via
  *         `AppShellHandle.openAppearance`), which also closes this sidebar.
+ *         Behaviour is Electron-only, like the tab itself.
  *  2. A **General** section with persisted toggles for stable,
  *     enabled-by-default features that have graduated out of Experimental:
  *       - **Desktop notifications**: raise an OS notification when a session
@@ -211,6 +212,14 @@ private const val ICON_THEMES =
  */
 private const val ICON_APPEARANCE =
     """<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><text x="1" y="18" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="14" font-weight="700" letter-spacing="-0.5">A</text><text x="12" y="18" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="10" font-weight="500" letter-spacing="-0.3">a</text></svg>"""
+
+/** Type glyph (a "T" over a baseline) for the "Fonts" navigation button. */
+private const val ICON_FONTS =
+    """<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="5 7 5 4 19 4 19 7"/><line x1="12" y1="4" x2="12" y2="17"/><line x1="9" y1="17" x2="15" y2="17"/><line x1="4" y1="21" x2="20" y2="21"/></svg>"""
+
+/** Toggle-switch glyph for the "Behaviour" navigation button. */
+private const val ICON_BEHAVIOUR =
+    """<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="10" rx="5"/><circle cx="16" cy="12" r="2.5"/></svg>"""
 
 /** Keyboard glyph for the "Hotkeys" navigation button. */
 private const val ICON_HOTKEYS =
@@ -563,10 +572,14 @@ fun buildAppSettingsContent(): HTMLElement {
  *     button is hidden and the section simply starts at "Themes".
  *  2. **"Themes"** — the toolkit's Appearance pane, on its Themes tab.
  *  3. **"Appearance"** — the same pane, on its Appearance tab.
- *  4. **"Keyboard Shortcuts"** — opens the toolkit's hotkeys sidebar.
+ *  4. **"Fonts"** — the same pane, on its Fonts tab.
+ *  5. **"Behaviour"** (Electron-only) — the same pane, on its Behaviour tab,
+ *     whose only setting (Custom title bar) exists in Electron alone; the
+ *     toolkit leaves that tab out in a plain browser.
+ *  6. **"Keyboard Shortcuts"** — opens the toolkit's hotkeys sidebar.
  *
- * The last three are shown on every client (the toolkit panels they open
- * work in a plain browser too); only the server-settings jump is gated
+ * The others are shown on every client (the toolkit panels they open work in
+ * a plain browser too); the server-settings and Behaviour jumps are gated
  * behind [isElectronClient].
  *
  * @return the freshly-built navigation container element.
@@ -592,6 +605,18 @@ private fun buildNavigationSection(): HTMLElement {
         iconHtml = ICON_APPEARANCE,
         onClick = { appShellHandle?.openAppearance(AppearanceTab.Appearance) },
     ))
+    nav.appendChild(buildNavButton(
+        label = "Fonts",
+        iconHtml = ICON_FONTS,
+        onClick = { appShellHandle?.openAppearance(AppearanceTab.Fonts) },
+    ))
+    if (isElectronClient) {
+        nav.appendChild(buildNavButton(
+            label = "Behaviour",
+            iconHtml = ICON_BEHAVIOUR,
+            onClick = { appShellHandle?.openAppearance(AppearanceTab.Behaviour) },
+        ))
+    }
     // "Hotkeys" opens the dedicated keyboard-shortcuts sidebar through the
     // toolkit handle (via [openHotkeysSidebar]), like Themes / Appearance
     // above; the handle animates this App Settings sidebar closed as part of
