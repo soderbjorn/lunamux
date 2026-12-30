@@ -1,18 +1,23 @@
 # License
 
-This module contains source code from [Terminal Emulator for Android](https://github.com/jackpal/Android-Terminal-Emulator) by Jack Palevich, as distributed by the [Termux](https://github.com/termux/termux-app) project. This is a modified fork.
+This module contains source code from [Terminal Emulator for Android](https://github.com/jackpal/Android-Terminal-Emulator), as distributed by the [Termux](https://github.com/termux/termux-app) project. It is a changed copy.
 
 The code is licensed under the **Apache License, Version 2.0**.
 
 ## Attribution
 
-- **Original author:** Jack Palevich — [Terminal Emulator for Android](https://github.com/jackpal/Android-Terminal-Emulator)
-- **Modifications by Termux project:** Various improvements and adaptations
-- **Modifications by Termtastic:**
-  - Added fallback font support in `TerminalRenderer.java` (new constructor overload, glyph cache, `needsFallback()` method)
-  - Added thread safety in `TerminalView.java` (`synchronized(mEmulator)` guards around render calls)
-  - Added `setFallbackTypeface()` public API on `TerminalView`
-  - Null-safety and constructor delegation improvements
+- **Original:** [Terminal Emulator for Android](https://github.com/jackpal/Android-Terminal-Emulator), by Jack Palevich. From its NOTICE file: *Copyright (c) 2005-2008, The Android Open Source Project*
+- **Changed by the Termux project**
+- **Changed for Lunamux.** The files below, each of which says so at its top. What is not listed is as Termux has it (compared with v0.118.3 and the versions around it).
+
+| File | What was changed |
+| --- | --- |
+| `TerminalRenderer.java` | Draws with a second font what the first has no glyph for. |
+| `TerminalView.java` | A second font, locking around the emulator, telling its size in cells, scrolling only itself, and panning, pinching and double tapping a grid larger than the view. |
+| `TextSelectionCursorController.java` | Paste follows the clipboard, the bar follows a panned view, and there is no More. |
+| `strings.xml` | There is no *More* |
+
+The Android manifest is shortened.
 
 ## Apache License, Version 2.0
 

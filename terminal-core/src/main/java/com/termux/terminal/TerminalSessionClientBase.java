@@ -1,3 +1,7 @@
+/*
+ * Changed for Lunamux from the version in Termux: split out of Termux's TerminalSessionClient, so that the
+ * emulator needs no Android. See LICENSE.md in this module.
+ */
 package com.termux.terminal;
 
 /**

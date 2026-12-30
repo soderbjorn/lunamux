@@ -1,3 +1,7 @@
+/*
+ * Changed for Lunamux from the version in Termux: the key codes are constants here, and not Android's. See
+ * LICENSE.md in this module.
+ */
 package com.termux.terminal;
 
 import java.util.HashMap;

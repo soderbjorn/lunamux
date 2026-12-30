@@ -1,3 +1,7 @@
+/*
+ * Changed for Lunamux from the version in Termux: tests what TerminalEmulator tells of its state. See
+ * LICENSE.md in this module.
+ */
 package com.termux.terminal;
 
 /**

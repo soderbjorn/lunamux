@@ -9,19 +9,29 @@ referenced files or URLs.
 VENDORED CODE
 ================================================================================
 
-terminal-emulator module (unmodified copy)
+terminal-core module (changed copy)
   Original: Terminal Emulator for Android by Jack Palevich
+            Copyright (c) 2005-2008, The Android Open Source Project
   Source:   https://github.com/jackpal/Android-Terminal-Emulator
   Via:      https://github.com/termux/termux-app
   License:  Apache License 2.0
-  See:      terminal-emulator/LICENSE.md
+  See:      terminal-core/LICENSE.md, which lists the changed files
 
-terminal-view module (modified fork)
+terminal-emulator module (changed copy)
   Original: Terminal Emulator for Android by Jack Palevich
+            Copyright (c) 2005-2008, The Android Open Source Project
   Source:   https://github.com/jackpal/Android-Terminal-Emulator
   Via:      https://github.com/termux/termux-app
   License:  Apache License 2.0
-  See:      terminal-view/LICENSE.md
+  See:      terminal-emulator/LICENSE.md, which lists the changed files
+
+terminal-view module (changed copy)
+  Original: Terminal Emulator for Android by Jack Palevich
+            Copyright (c) 2005-2008, The Android Open Source Project
+  Source:   https://github.com/jackpal/Android-Terminal-Emulator
+  Via:      https://github.com/termux/termux-app
+  License:  Apache License 2.0
+  See:      terminal-view/LICENSE.md, which lists the changed files
 
 ================================================================================
 BUNDLED FONTS
