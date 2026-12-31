@@ -74,9 +74,14 @@ const val LOCAL_STATE_FILE_NAME: String = "local_state.json"
  * @property dismissedUpdateVersionCode the `latestVersionCode` of an update the
  *   user has dismissed ("seen, don't remind me"), or `null` if none. Keyed on the
  *   version code so a *newer* release (a higher code) is shown again rather than
- *   suppressed; cleared by [LocalRepository.clearDismissed].
+ *   suppressed; cleared by "Restore dismissed".
  * @property lastCheckEpochMillis epoch-millis of the last completed news/update
  *   check, or `null` if none has completed.
+ * @property seenNews what was in News & Updates when it was closed last: news-item
+ *   ids, and `update:<code>` for a new version. The bell stays quiet about these.
+ * @property versionsJson the last `versions.json` that could be read, so that an
+ *   update still shows after a restart that needs no new check.
+ * @property newsJson the last `news.json` that could be read, likewise.
  * @property switcherZoom the overview switcher's zoom posture, by name (Android's
  *   `SwitcherZoom`), or `""` for "never chosen". Stored as the name rather than a
  *   number so the file stays readable and so a level added or renamed later
@@ -90,6 +95,9 @@ data class LocalState(
     val dismissedNewsIds: Set<String> = emptySet(),
     val dismissedUpdateVersionCode: Long? = null,
     val lastCheckEpochMillis: Long? = null,
+    val seenNews: Set<String> = emptySet(),
+    val versionsJson: String? = null,
+    val newsJson: String? = null,
     val switcherZoom: String = "",
 )
 
@@ -331,52 +339,19 @@ class LocalRepository(
     }
 
     /**
-     * Record a dismissed news-item id so it never reappears.
+     * Change the news and update bookkeeping, in one read-modify-write.
      *
-     * Called by [se.soderbjorn.lunamux.client.newsupdates.NewsUpdatesBackingViewModel.dismissNews].
+     * Called by [se.soderbjorn.lunamux.client.newsupdates.NewsUpdatesBackingViewModel]
+     * for everything it remembers: checks, dismissals, and what has been seen.
      *
-     * @param id the news-item id to remember as dismissed.
+     * @param transform pure function from the current state to the next state; it
+     *   should only touch the news and update fields.
+     * @return the state after the change.
      */
     @Throws(CancellationException::class, Exception::class)
-    suspend fun addDismissedNewsId(id: String) {
-        mutate { it.copy(dismissedNewsIds = it.dismissedNewsIds + id) }
-    }
-
-    /**
-     * Record the version code of an update the user has dismissed so the "New
-     * update" box stays hidden until a newer build (a higher code) is published.
-     *
-     * Called by [se.soderbjorn.lunamux.client.newsupdates.NewsUpdatesBackingViewModel.dismissUpdate].
-     *
-     * @param code the dismissed update's `latestVersionCode`.
-     */
-    @Throws(CancellationException::class, Exception::class)
-    suspend fun setDismissedUpdateVersionCode(code: Long) {
-        mutate { it.copy(dismissedUpdateVersionCode = code) }
-    }
-
-    /**
-     * Clear every dismissal — both the dismissed-news-id set and the dismissed
-     * update version — so all active news items and any available update reappear.
-     *
-     * Called by [se.soderbjorn.lunamux.client.newsupdates.NewsUpdatesBackingViewModel.restoreAll]
-     * when the user taps "Restore" in the News & Updates screen.
-     */
-    @Throws(CancellationException::class, Exception::class)
-    suspend fun clearDismissed() {
-        mutate { it.copy(dismissedNewsIds = emptySet(), dismissedUpdateVersionCode = null) }
-    }
-
-    /**
-     * Record the time of the last completed news/update check.
-     *
-     * Called by [se.soderbjorn.lunamux.client.newsupdates.NewsUpdatesBackingViewModel.checkNow].
-     *
-     * @param epochMillis epoch-millis of the just-completed check.
-     */
-    @Throws(CancellationException::class, Exception::class)
-    suspend fun setLastCheckEpochMillis(epochMillis: Long) {
-        mutate { it.copy(lastCheckEpochMillis = epochMillis) }
+    suspend fun updateNewsState(transform: (LocalState) -> LocalState): LocalState {
+        mutate(transform)
+        return ensureLoaded()
     }
 
     /**
@@ -390,7 +365,9 @@ class LocalRepository(
     private suspend fun mutate(transform: (LocalState) -> LocalState) {
         ensureLoaded()
         mutex.withLock {
-            val next = transform(_state.value ?: LocalState())
+            val before = _state.value ?: LocalState()
+            val next = transform(before)
+            if (next == before) return@withLock
             _state.value = next
             runCatching { store.write(LOCAL_STATE_FILE_NAME, json.encodeToString(LocalState.serializer(), next)) }
                 .onFailure { println("LocalRepository: failed to persist $LOCAL_STATE_FILE_NAME: ${it.message}") }

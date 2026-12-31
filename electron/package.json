@@ -20,6 +20,7 @@
     "files": [
       "main.js",
       "preload.js",
+      "updates.js",
       "package.json",
       "resources/main/**/*"
     ],
