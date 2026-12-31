@@ -391,7 +391,10 @@ private fun spawnEmbeddedServer(jarPath: String): Spawned {
     // Lets a later version notice that this server is not its own: see
     // [AppUpdates.replaceOldServer].
     javaArgs.add("-Dlunamux.appBuild=${readBundleVersion()}")
-    if (TRIAL != null) javaArgs.add("-Dlunamux.dbPath=${NodePath.join(TRIAL.dataDir as String, "lunamux.db")}")
+    if (TRIAL != null) {
+        javaArgs.add("-Dlunamux.dbPath=${NodePath.join(TRIAL.dataDir as String, "lunamux.db")}")
+        javaArgs.add("-Dlunamux.logDir=${NodePath.join(TRIAL.dataDir as String, "logs")}")
+    }
     javaArgs.add("-jar")
     javaArgs.add(jarPath)
 
