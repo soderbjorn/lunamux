@@ -17,6 +17,7 @@
  */
 package se.soderbjorn.lunamux
 
+import se.soderbjorn.lunamux.client.newsupdates.MacUpdate
 import se.soderbjorn.lunula.web.applyTheme
 
 import se.soderbjorn.lunula.core.*
@@ -42,7 +43,9 @@ internal fun launchCmd(cmd: WindowCommand) {
  */
 internal fun updateAggregateStatus() {
     val ptyDisconnected = connectionState.values.any { it == "disconnected" }
-    if (!windowSocketConnected || ptyDisconnected) showDisconnectedModal()
+    // While an update restarts the app the server is stopped on purpose.
+    val expected = MacUpdater.update.step == MacUpdate.Step.RESTARTING
+    if ((!windowSocketConnected || ptyDisconnected) && !expected) showDisconnectedModal()
     else hideDisconnectedModal()
 }
 

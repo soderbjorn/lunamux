@@ -653,23 +653,21 @@ private fun buildAboutTopbarAction(): TopbarAction = TopbarAction(
 
 /**
  * Builds the "News & Updates" trailing topbar action — a bell that opens the
- * combined [showNewsDialog] screen. Sits immediately right of the About action.
+ * [NewsDialog]. Sits immediately right of the About action.
  *
- * The button stays in the DOM at all times; CSS hides it until there is content
- * to show (an available update or unread news), driven by [refreshNewsTopbarIcon]
- * toggling `document.body[data-tt-news]`. The bell pulses in the warning colour
- * via the `tt-news-topbar` marker class on its SVG. Replaces the former
- * sidebar-footer news/update pills, matching the mobile toolbar bell.
+ * The button is always there, grey until there is an update or unread news;
+ * then it is lit and pulses in the warning colour, driven by
+ * [refreshNewsTopbarIcon] and the `tt-news-topbar` marker class on its SVG.
  *
- * @return the bell topbar action; its click opens the screen using the shared
- *   [newsUpdatesViewModel]'s current state (a no-op before the checker starts).
+ * @return the bell topbar action; its click opens the dialog (a no-op before
+ *   the checker starts).
  */
 private fun buildNewsTopbarAction(): TopbarAction = TopbarAction(
     id = "tt-topbar-news",
     iconHtml = ICON_NEWS,
     label = "News & updates",
     onActivate = {
-        newsUpdatesViewModel?.let { showNewsDialog(it, it.stateFlow.value) }
+        NewsDialog.open()
     },
 )
 
