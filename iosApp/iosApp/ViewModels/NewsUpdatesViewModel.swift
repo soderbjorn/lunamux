@@ -11,10 +11,17 @@ struct NewsItemLocal: Identifiable {
     let title: String
     let body: String
     let url: URL?
+    /// Whether it carries the "New" mark: it was not there when the screen was left last.
+    let isNew: Bool
 
-    init(from item: Client.NewsItem) {
+    /// - Parameters:
+    ///   - item: the published item.
+    ///   - date: its date in words, from the shared view-model.
+    ///   - isNew: see the property.
+    init(from item: Client.NewsItem, date: String?, isNew: Bool) {
         id = item.id
-        date = item.date
+        self.date = date
+        self.isNew = isNew
         title = item.title
         body = item.body
         url = item.url.flatMap { URL(string: $0) }
@@ -28,8 +35,8 @@ struct NewsItemLocal: Identifiable {
 /// persistence — lives in the shared `client` module so iOS and Android never
 /// drift. This wrapper owns the single app-wide instance (`shared`), bridges the
 /// KMP `stateFlow` into `@Observable` properties the toolbar bell and the
-/// "News & Updates" screen bind to, dismisses news items and the update box,
-/// restores dismissed items, and opens the download URL.
+/// "News & Updates" screen bind to, dismisses and restores news items, and marks
+/// what has been seen. All words come from the shared view-model.
 ///
 /// Mirrors the Android `NewsUpdatesController`, which holds the same shared
 /// view-model behind a process-wide singleton.
@@ -40,14 +47,29 @@ final class NewsUpdatesViewModel {
     /// observe this.
     @MainActor static let shared = NewsUpdatesViewModel()
 
-    /// Whether a newer published build is available.
-    private(set) var updateAvailable: Bool = false
+    /// The headline: the newest version there is, or the one that is running.
+    private(set) var name: String = ""
 
-    /// The newer version's display name, shown in the "New update" section.
-    private(set) var latestVersionName: String?
+    /// The line under `name`.
+    private(set) var under: String = ""
 
-    /// The download URL opened from the "New update" section.
-    private(set) var infoURL: URL?
+    /// Whether there is a newer version, which `updateURL` leads to.
+    private(set) var hasNewVersion: Bool = false
+
+    /// Where the newer version is: the App Store, or the website.
+    private(set) var updateURL: URL?
+
+    /// What the button to `updateURL` says, for example "Update in the App Store".
+    private(set) var updateLabel: String = ""
+
+    /// The page about what is new in the newer version.
+    private(set) var notesURL: URL?
+
+    /// When it was checked last, in words.
+    private(set) var checkedText: String = ""
+
+    /// Whether something was dismissed that "Restore dismissed" brings back.
+    private(set) var restorable: Bool = false
 
     /// The active, not-yet-dismissed news items, newest first as published.
     private(set) var newsItems: [NewsItemLocal] = []
@@ -61,12 +83,9 @@ final class NewsUpdatesViewModel {
     /// "Checking…" label and disabled state. Mirrors `State.checkInProgress`.
     private(set) var checkInProgress: Bool = false
 
-    /// Whether the toolbar bell should show: there is news or an update.
-    var hasContent: Bool { updateAvailable || !newsItems.isEmpty }
-
-    /// Whether the toolbar bell should pulse: there is actual news to read. A
-    /// version update on its own shows the bell but does not pulse it.
-    var hasNews: Bool { !newsItems.isEmpty }
+    /// Whether the toolbar bell should pulse: there is news or a version that was
+    /// not there when the screen was left last.
+    private(set) var hasNews: Bool = false
 
     private let kmp: Client.NewsUpdatesBackingViewModel
     private let flowObserver = Client.FlowObserver()
@@ -89,19 +108,26 @@ final class NewsUpdatesViewModel {
 
         flowObserver.observe(flow: kmp.stateFlow) { [weak self] value in
             guard let state = value as? Client.NewsUpdatesBackingViewModel.State else { return }
-            let available = state.updateAvailable
-            let name = state.latestVersionName
-            let url = state.infoUrl.flatMap { URL(string: $0) }
-            let items = state.newsItems.map { NewsItemLocal(from: $0) }
-            let checkNowAvailable = state.checkNowAvailable
-            let checkInProgress = state.checkInProgress
+            guard let self else { return }
+            let kmp = self.kmp
+            let version = state.available
+            let items = state.newsItems.map {
+                NewsItemLocal(from: $0, date: kmp.dateText(item: $0), isNew: state.isNew(item: $0))
+            }
+            let checkedText = kmp.checkedText(state: state)
             DispatchQueue.main.async {
-                self?.updateAvailable = available
-                self?.latestVersionName = name
-                self?.infoURL = url
-                self?.newsItems = items
-                self?.checkNowAvailable = checkNowAvailable
-                self?.checkInProgress = checkInProgress
+                self.name = state.name
+                self.under = state.under
+                self.hasNewVersion = version != nil
+                self.updateURL = version.flatMap { URL(string: $0.url) }
+                self.updateLabel = version?.updateLabel ?? ""
+                self.notesURL = version?.notes.flatMap { URL(string: $0) }
+                self.checkedText = checkedText
+                self.restorable = state.restorable
+                self.newsItems = items
+                self.hasNews = state.hasNews
+                self.checkNowAvailable = state.checkNowAvailable
+                self.checkInProgress = state.checkInProgress
             }
         }
     }
@@ -124,11 +150,10 @@ final class NewsUpdatesViewModel {
         kmp.dismissNews(id: id)
     }
 
-    /// Dismiss the currently-advertised update ("seen, don't remind me"): hides
-    /// the "New update" box (reactively, via the StateFlow) and persists the
-    /// dismissed version so it stays hidden until a newer build ships.
-    func dismissUpdate() {
-        kmp.dismissUpdate()
+    /// Remember that all there is now has been looked at, so that the bell stops
+    /// pulsing and the "New" marks go. Called as the screen is left.
+    func markSeen() {
+        kmp.markSeen()
     }
 
     /// Restore everything the user has dismissed — all news items and any
@@ -145,12 +170,5 @@ final class NewsUpdatesViewModel {
     /// `checkNowAvailable`.
     func requestCheckNow() {
         kmp.requestCheckNow()
-    }
-
-    /// Open the manifest's download URL in the system browser (Safari).
-    @MainActor
-    func openUpdateURL() {
-        guard let url = infoURL else { return }
-        UIApplication.shared.open(url)
     }
 }
