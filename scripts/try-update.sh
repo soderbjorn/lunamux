@@ -47,7 +47,8 @@ if $rebuild || [[ ! -f "$place/built" ]]; then
   rm -rf "$place"
   mkdir -p "$place"
   echo "==> Staging the server, the Java runtime and the app"
-  ./gradlew :electron:npmInstall :electron:signServerJarNatives :electron:signBundledJre :electron:copyMainBundle
+  # The published toolkit, so that it does not matter which Lunula is checked out beside this folder.
+  ./gradlew -Plunula.toolkit.useArtifacts=true :electron:npmInstall :electron:signServerJarNatives :electron:signBundledJre :electron:copyMainBundle
 
   # make <folder> <version> <build>: the settings of a real build, with another name and the `trial` field.
   make() {
