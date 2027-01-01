@@ -69,11 +69,45 @@ data class VersionManifest(
  * @property latestVersionName human-readable version string (e.g. "1.4.2"),
  *   shown to the user in the notification.
  * @property url the "more info" link opened when the user taps/clicks the
- *   notification — typically a store page or the GitHub releases page.
+ *   notification — typically a store page or the website's download page.
+ * @property notes optional page about what is new in the version.
+ * @property download optional build that the app itself can install. Only the Mac
+ *   entry has one: the phones update through their stores. Versions of Lunamux
+ *   from before 1.11.0 ignore it and open [url].
  */
 @Serializable
 data class PlatformVersionInfo(
     val latestVersionCode: Long,
     val latestVersionName: String,
     val url: String,
+    val notes: String? = null,
+    val download: VersionDownload? = null,
+) {
+    /**
+     * What the button that opens [url] says: the store it leads to, when it is
+     * one, and otherwise "Download".
+     */
+    val updateLabel: String
+        get() = when (url.substringAfter("https://").substringBefore('/').substringBefore('?').lowercase()) {
+            "testflight.apple.com" -> "Update in TestFlight"
+            "apps.apple.com", "itunes.apple.com" -> "Update in the App Store"
+            "play.google.com" -> "Update in Google Play"
+            "appdistribution.firebase.google.com", "appdistribution.firebase.dev" -> "Update in App Tester"
+            else -> "Download"
+        }
+}
+
+/**
+ * The file that replaces the running Mac app. `electron/updates.js` decides
+ * whether [url] is a place to download from, and checks the other two.
+ *
+ * @property url the .zip, a release file on Lunamux's GitHub repository.
+ * @property size its length in bytes.
+ * @property sha256 its SHA-256 checksum, as 64 hexadecimal digits.
+ */
+@Serializable
+data class VersionDownload(
+    val url: String,
+    val size: Long,
+    val sha256: String,
 )

@@ -16,6 +16,8 @@
  *    toggle on macOS).
  *  - Handles macOS app-lifecycle conventions (keep alive on last
  *    window close, recreate window on dock click).
+ *  - Starts [AppUpdates], which reads the website's files and installs new
+ *    versions of the Mac app.
  *  - Owns the `set-window-background-color` and
  *    `darkness:setCustomTitleBar` IPC handlers.
  */
@@ -31,8 +33,24 @@ import se.soderbjorn.lunamux.client.viewmodel.LUNAMUX_TERMS_URL
 
 // ── Constants ───────────────────────────────────────────────────────
 
+/**
+ * What `scripts/try-update.sh` wrote into the `package.json` of its rehearsal
+ * app, or `null` in every real build: `{ name, port, dataDir, site }`. The
+ * rehearsal must never meet the real Lunamux on the same Mac, so it has its own
+ * name, port and folder, and reads its version file from a server of its own.
+ *
+ * @see AppUpdates
+ */
+internal val TRIAL: dynamic = try {
+    val raw = NodeFs.readFileSync(NodePath.join(__dirname, "..", "..", "package.json"), "utf8")
+    val parsed: dynamic = js("JSON.parse(raw)")
+    parsed.trial ?: null
+} catch (_: Throwable) {
+    null
+}
+
 /** Production server port — mirrors shared `Constants.SERVER_TLS_PORT`. */
-private const val PROD_PORT = 8443
+private val PROD_PORT: Int = (TRIAL?.port as? Int) ?: 8443
 
 /** Global hotkey accelerator that summons the app from any context. */
 private const val SUMMON_ACCELERATOR = "Control+Alt+Command+Space"
@@ -46,7 +64,7 @@ private val URL_OVERRIDE: String? = (process.env.LUNAMUX_URL as? String)?.takeIf
 // IPv4/IPv6 dual-stack ambiguity that occasionally lands a connect on `::1`
 // against a listener bound to v4.
 private val TARGET_URL: String = URL_OVERRIDE ?: "https://127.0.0.1:$PROD_PORT"
-private val IS_DEV_LAUNCH: Boolean = URL_OVERRIDE != null
+internal val IS_DEV_LAUNCH: Boolean = URL_OVERRIDE != null
 
 /**
  * Whether this is a demo launch — the in-process fake server with no backend,
@@ -78,7 +96,7 @@ private val INSECURE_BACKEND: Boolean = (process.env.LUNAMUX_INSECURE_BACKEND as
  * scripts/run-electron-to-prod-server.sh, which launches this branch's UI as a pure
  * client against an already-running (typically production) server.
  */
-private val INSTANCE: String? = (process.env.LUNAMUX_INSTANCE as? String)?.takeIf { it.isNotEmpty() }
+internal val INSTANCE: String? = (process.env.LUNAMUX_INSTANCE as? String)?.takeIf { it.isNotEmpty() }
 
 // The default branches below are the real "Lunamux" identity, matching
 // electron/package.json (name/appId/productName) — so packaged prod and
@@ -89,6 +107,7 @@ private val INSTANCE: String? = (process.env.LUNAMUX_INSTANCE as? String)?.takeI
 // uses this to launch this branch's UI as a pure client (default name "Test")
 // against an already-running (typically production) server on 127.0.0.1:8443.
 private val APP_NAME: String = when {
+    TRIAL != null -> TRIAL.name as String
     INSTANCE != null -> "Lunamux $INSTANCE"
     IS_DEMO -> "Lunamux Demo"
     IS_DEV_LAUNCH -> "Lunamux Dev"
@@ -101,7 +120,7 @@ private val APP_NAME: String = when {
  * parse the port from the override URL so `/admin/shutdown` and the
  * port-already-listening check both target the running dev server.
  */
-private val SERVER_PORT: Int = run {
+internal val SERVER_PORT: Int = run {
     val override = URL_OVERRIDE ?: return@run PROD_PORT
     try {
         val u: dynamic = js("new URL(override)")
@@ -113,7 +132,7 @@ private val SERVER_PORT: Int = run {
 
 // ── Globals ─────────────────────────────────────────────────────────
 
-private var mainWindow: BrowserWindow? = null
+internal var mainWindow: BrowserWindow? = null
 
 /** Current cached chrome preference (custom title bar on/off). */
 private var chromePrefs: ChromePrefs = loadChromePrefs()
@@ -184,7 +203,7 @@ private fun loadChromePrefs(): ChromePrefs = try {
  * @return the bundle version string (e.g. `"2"`), or `""` if it cannot be read
  *   (the renderer treats a blank code as "no known build").
  */
-private fun readBundleVersion(): String =
+internal fun readBundleVersion(): String =
     (if (app.isPackaged) readBundleVersionFromPlist() else "")
         .ifEmpty { readBundleVersionFromPackageJson() }
 
@@ -246,7 +265,7 @@ private fun saveChromePrefs(prefs: ChromePrefs) {
 
 // ── Embedded server bootstrap ────────────────────────────────────────
 
-private fun isPortListening(port: Int, host: String = "127.0.0.1", timeoutMs: Int = 250): Promise<Boolean> {
+internal fun isPortListening(port: Int, host: String = "127.0.0.1", timeoutMs: Int = 250): Promise<Boolean> {
     return Promise<Boolean> { resolve, _ ->
         val socket = NodeNet.NetSocket()
         var settled = false
@@ -369,6 +388,13 @@ private fun spawnEmbeddedServer(jarPath: String): Spawned {
         javaArgs.add("-Dapple.awt.UIElement=true")
     }
     javaArgs.add("-Dlunamux.port=$PROD_PORT")
+    // Lets a later version notice that this server is not its own: see
+    // [AppUpdates.replaceOldServer].
+    javaArgs.add("-Dlunamux.appBuild=${readBundleVersion()}")
+    if (TRIAL != null) {
+        javaArgs.add("-Dlunamux.dbPath=${NodePath.join(TRIAL.dataDir as String, "lunamux.db")}")
+        javaArgs.add("-Dlunamux.logDir=${NodePath.join(TRIAL.dataDir as String, "logs")}")
+    }
     javaArgs.add("-jar")
     javaArgs.add(jarPath)
 
@@ -418,7 +444,7 @@ private fun toggleLoginItem() {
  * any opted-in server shutdown has completed) so the next quit attempt
  * passes through `before-quit` without re-prompting.
  */
-private var quitConfirmed: Boolean = false
+internal var quitConfirmed: Boolean = false
 
 /**
  * Re-entrancy guard for the quit-confirmation flow. While the modal is
@@ -490,7 +516,7 @@ private fun askQuitConfirmation(): Promise<dynamic> = Promise { resolve, _ ->
  * @param timeoutMs upper bound on the request, in milliseconds
  * @return Promise resolved with whether the server confirmed shutdown
  */
-private fun postShutdown(timeoutMs: Int = 5000): Promise<Boolean> = Promise { resolve, _ ->
+internal fun postShutdown(timeoutMs: Int = 5000): Promise<Boolean> = Promise { resolve, _ ->
     // The embedded server is HTTPS-only with a self-signed loopback cert; the
     // renderer already accepts it via the `certificate-error` handler in
     // [main]. Same trust policy here — `rejectUnauthorized = false` is safe
@@ -686,6 +712,19 @@ private fun showHotkeys() {
     target.webContents.send("show-hotkeys")
 }
 
+/**
+ * Reveals and focuses the window, then sends it [channel] with no arguments.
+ * Called by the "Check for Updates…" menu item.
+ *
+ * @param channel the IPC channel the preload script listens on
+ */
+private fun sendToMainWindow(channel: String) {
+    val target = (BrowserWindow.getFocusedWindow() ?: mainWindow)?.takeIf { !it.isDestroyed() } ?: return
+    if (!target.isVisible()) target.show()
+    target.focus()
+    target.webContents.send(channel)
+}
+
 // ── Application menu ─────────────────────────────────────────────────
 
 private fun buildAppMenu() {
@@ -714,6 +753,12 @@ private fun buildAppMenu() {
         hotkeysItem.label = "Keyboard Shortcuts"
         hotkeysItem.click = { showHotkeys() }
 
+        // macOS convention: right below "About". Opens News & Updates, which
+        // checks at once.
+        val updatesItem: dynamic = js("({})")
+        updatesItem.label = "Check for Updates…"
+        updatesItem.click = { sendToMainWindow("check-for-updates") }
+
         val loginItem: dynamic = js("({})")
         loginItem.label = "Launch at Login"
         loginItem.type = "checkbox"
@@ -722,6 +767,7 @@ private fun buildAppMenu() {
 
         val appSubmenu = arrayOf<dynamic>(
             aboutItem,
+            updatesItem,
             js("({type:'separator'})"),
             settingsItem,
             hotkeysItem,
@@ -955,6 +1001,7 @@ private fun createWindow() {
         "--darkness-custom-titlebar=${chromePrefs.customTitleBar}",
         "--lunamux-version-name=${app.getVersion()}",
         "--lunamux-version-code=${readBundleVersion()}",
+        "--lunamux-self-update=${AppUpdates.supported}",
     )
     opts.webPreferences = webPrefs
 
@@ -1103,7 +1150,11 @@ private fun ensureServerThenCreateWindow(): Promise<Unit> = Promise { resolve, _
         createWindow(); resolve(Unit); return@Promise
     }
 
+    // A server that an earlier version left running is replaced first, if the
+    // person agrees; then the port is free and a new one is started below.
     isPortListening(PROD_PORT).then { listening: Boolean ->
+        if (listening) AppUpdates.replaceOldServer() else js("Promise").resolve(false)
+    }.unsafeCast<Promise<Boolean>>().then { listening: Boolean ->
         if (listening) {
             createWindow(); resolve(Unit); return@then
         }
@@ -1253,6 +1304,8 @@ fun main() {
     // trap). Assumes one demo at a time; a second concurrent demo launch would
     // reset the first's scratch state.
     val dataDir = when {
+        // The rehearsal of an update keeps everything of its own.
+        TRIAL != null -> NodePath.join(TRIAL.dataDir as String, "app")
         IS_DEMO -> NodePath.join(app.getPath("temp"), "lunamux-demo")
         // A named instance (LUNAMUX_INSTANCE) or any dev launch gets a dir
         // keyed off its app name, so each instance owns independent state and
@@ -1290,6 +1343,7 @@ fun main() {
         return
     }
     app.on("second-instance") { _, _ -> showAndFocus() }
+    AppUpdates.install()
 
     // Register the `tt-file://` custom scheme so the renderer's inline HTML
     // preview iframe can load local files with relative-asset resolution.

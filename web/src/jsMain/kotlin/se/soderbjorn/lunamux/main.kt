@@ -660,12 +660,9 @@ private fun start() {
     // process diffs against its own cache and only rebuilds the window when
     // the value actually flipped.
     if (isElectronClient) {
-        // Start the shared news/update checker for the desktop build; it
-        // mirrors its result onto both the "New update available!" logo
-        // label and the "News" pill beside it. See NewsLabel.kt. The demo
-        // build runs this too: the news/updates icon and its check are part
-        // of the showcase, so they appear in demo mode just like in a real
-        // build.
+        // Start News & Updates for the desktop build: the bell, its dialog,
+        // and the line about a new version. See NewsUpdates.kt. The demo
+        // build runs this too, as part of the showcase.
         startNewsUpdatesChecker()
 
         GlobalScope.launch {

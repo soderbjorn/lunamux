@@ -205,6 +205,7 @@ tasks.register<Exec>("dist") {
     inputs.file("package.json")
     inputs.file("main.js")
     inputs.file("preload.js")
+    inputs.file("updates.js")
     inputs.dir(resourcesDir)
     outputs.dir(distDir)
 }
@@ -270,5 +271,9 @@ abstract class JlinkTask : DefaultTask() {
                 "--output", out.absolutePath,
             )
         }
+        // jlink copies the licence files read-only. macOS cannot clear the
+        // quarantine mark from a read-only file, so it would refuse to put a
+        // downloaded update in place and silently reopen the old version.
+        out.walkTopDown().filter { !it.canWrite() }.forEach { it.setWritable(true, true) }
     }
 }
