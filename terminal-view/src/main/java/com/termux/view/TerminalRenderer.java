@@ -1,3 +1,7 @@
+/*
+ * Changed for Lunamux from the version in Termux: draws with a second font what the first has no glyph for.
+ * See LICENSE.md in this module.
+ */
 package com.termux.view;
 
 import android.graphics.Canvas;

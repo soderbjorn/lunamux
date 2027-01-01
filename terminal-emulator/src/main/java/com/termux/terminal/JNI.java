@@ -1,3 +1,6 @@
+/*
+ * Changed for Lunamux from the version in Termux: loads no native library. See LICENSE.md in this module.
+ */
 package com.termux.terminal;
 
 /**

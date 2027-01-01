@@ -1,3 +1,7 @@
+/*
+ * Changed for Lunamux from the version in Termux: uses Java's Base64, and so can test the clipboard. See
+ * LICENSE.md in this module.
+ */
 package com.termux.terminal;
 
 import java.util.ArrayList;

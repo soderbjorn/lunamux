@@ -1,3 +1,7 @@
+/*
+ * Changed for Lunamux from the version in Termux: tests reading a row that is missing. See LICENSE.md in this
+ * module.
+ */
 package com.termux.terminal;
 
 public class ScreenBufferTest extends TerminalTestCase {

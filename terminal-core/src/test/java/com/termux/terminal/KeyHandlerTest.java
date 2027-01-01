@@ -1,3 +1,7 @@
+/*
+ * Changed for Lunamux from the version in Termux: uses KeyHandler's own key codes. See LICENSE.md in this
+ * module.
+ */
 package com.termux.terminal;
 
 import junit.framework.TestCase;

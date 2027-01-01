@@ -1,3 +1,7 @@
+/*
+ * Changed for Lunamux from the version in Termux: tests a pending wrap over a resize. See LICENSE.md in this
+ * module.
+ */
 package com.termux.terminal;
 
 public class ResizeTest extends TerminalTestCase {

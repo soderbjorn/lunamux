@@ -1,3 +1,7 @@
+/*
+ * Changed for Lunamux from the version in Termux: also checks the length of the ring of rows. See LICENSE.md
+ * in this module.
+ */
 package com.termux.terminal;
 
 import junit.framework.AssertionFailedError;

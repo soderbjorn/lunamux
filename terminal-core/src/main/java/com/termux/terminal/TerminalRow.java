@@ -1,3 +1,7 @@
+/*
+ * Changed for Lunamux from the version in Termux: a cleared row no longer wraps, and its width and wrapping
+ * can be read. See LICENSE.md in this module.
+ */
 package com.termux.terminal;
 
 import java.util.Arrays;

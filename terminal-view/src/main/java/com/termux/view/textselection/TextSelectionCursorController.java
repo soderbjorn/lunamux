@@ -1,3 +1,7 @@
+/*
+ * Changed for Lunamux from the version in Termux: Paste follows the clipboard, the bar follows a panned view,
+ * and there is no More. See LICENSE.md in this module.
+ */
 package com.termux.view.textselection;
 
 import android.content.ClipboardManager;

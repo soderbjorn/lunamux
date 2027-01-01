@@ -1,3 +1,7 @@
+/*
+ * Changed for Lunamux from the version in Termux: works out red, green and blue itself, without Android. See
+ * LICENSE.md in this module.
+ */
 package com.termux.terminal;
 
 /** Current terminal colors (if different from default). */

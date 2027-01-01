@@ -1,3 +1,8 @@
+/*
+ * Changed for Lunamux from the version in Termux: a second font, locking around the emulator,
+ * telling its size in cells, scrolling only itself, and panning, pinching and double tapping a grid larger
+ * than the view. See LICENSE.md in this module.
+ */
 package com.termux.view;
 
 import android.annotation.SuppressLint;
