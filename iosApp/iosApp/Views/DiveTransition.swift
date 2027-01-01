@@ -20,9 +20,15 @@
 /// Each source is keyed by its *pane* (leaf) id, not its session id: linked
 /// panes share a session, and two sources with one id would be ambiguous.
 ///
+/// The system's zoom also brings two dismiss gestures that start anywhere on the
+/// screen, a drag down and a pinch. In a terminal those are how you scroll back and
+/// resize the text, so ``ZoomDismissGuard`` turns them off; the back button and the
+/// swipe from the left edge remain.
+///
 /// - SeeAlso: `OverviewView`
 /// - SeeAlso: `TerminalScreen`
 import SwiftUI
+import UIKit
 
 /// The namespace the dive's source panes and destination share, provided by
 /// `RootNavigationView` around its `NavigationStack`; `nil` outside it, where the
@@ -71,9 +77,50 @@ extension View {
     @ViewBuilder
     func diveDestination(id: String?, in namespace: Namespace.ID?) -> some View {
         if #available(iOS 18.0, *), let namespace, let id {
-            navigationTransition(.zoom(sourceID: id, in: namespace))
+            background { ZoomDismissGuard().frame(width: 0, height: 0).accessibilityHidden(true) }
+                .navigationTransition(.zoom(sourceID: id, in: namespace))
         } else {
             self
+        }
+    }
+}
+
+/// Turns off the zoom transition's drag-down and pinch dismissals on the screen it
+/// sits in, leaving the swipe from the edge. Placed behind the destination by
+/// ``SwiftUI/View/diveDestination(id:in:)``.
+///
+/// SwiftUI has no setting for these, so they are found by the names UIKit gives
+/// them. Should those names ever change, the gestures simply come back.
+private struct ZoomDismissGuard: UIViewRepresentable {
+    func makeUIView(context: Context) -> GuardView { GuardView() }
+    func updateUIView(_ uiView: GuardView, context: Context) {}
+
+    /// An empty view whose place in the hierarchy leads to the views that carry
+    /// the recognizers.
+    final class GuardView: UIView {
+        /// Called by UIKit as the screen is pushed. Some recognizers are only added
+        /// once the zoom has landed, so this looks again then.
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard window != nil else { return }
+            disableDismissals()
+            var next: UIResponder? = self
+            while let current = next, !(current is UINavigationController) { next = current.next }
+            let coordinator = (next as? UINavigationController)?.transitionCoordinator
+            coordinator?.animate(alongsideTransition: nil) { [weak self] _ in self?.disableDismissals() }
+            DispatchQueue.main.async { [weak self] in self?.disableDismissals() }
+        }
+
+        /// Disables every non-edge zoom dismissal on this view's ancestors.
+        private func disableDismissals() {
+            for view in sequence(first: self as UIView, next: \.superview) {
+                for gesture in view.gestureRecognizers ?? [] {
+                    guard let name = gesture.name,
+                          name.contains("ZoomInteractiveDismiss"),
+                          !name.contains("Edge") else { continue }
+                    gesture.isEnabled = false
+                }
+            }
         }
     }
 }
