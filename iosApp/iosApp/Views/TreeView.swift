@@ -38,6 +38,9 @@ private struct CloseTarget: Identifiable {
 struct TreeView: View {
     @Bindable var viewModel: TreeViewModel
     var onOpenTerminal: (String) -> Void
+    /// Open a terminal from an overview pane, by session id and the pane's leaf
+    /// id — the id the dive transition zooms out of (see `DiveTransition`).
+    var onDiveTerminal: (String, String) -> Void
     var onOpenFileBrowser: (String) -> Void
     var onOpenGit: (String) -> Void
     var onDisconnect: () -> Void
@@ -134,12 +137,14 @@ struct TreeView: View {
                 closeWorldTarget: $closeWorldTarget
             ))
             .sheet(isPresented: $showLayoutSheet) {
+                // The browsed card, not the server-active tab: browsing the
+                // switcher never activates a tab (see `targetTabId`).
                 LayoutSheet(
-                    paneCount: overviewViewModel.activePaneCount,
-                    activePresetKey: overviewViewModel.activeTabId
+                    paneCount: overviewViewModel.targetPaneCount,
+                    activePresetKey: overviewViewModel.targetTabId
                         .flatMap { overviewViewModel.activePresetKey(tabId: $0) },
                     onSelect: { key in
-                        guard let tabId = overviewViewModel.activeTabId else { return }
+                        guard let tabId = overviewViewModel.targetTabId else { return }
                         overviewViewModel.applyLayout(tabId: tabId, presetKey: key)
                     }
                 )
@@ -157,10 +162,11 @@ struct TreeView: View {
             }
     }
 
-    /// Add a pane of `kindWire` to the overview's active tab, from the toolbar's
-    /// "New window" menu. No-op until the first config arrives (no active tab).
+    /// Add a pane of `kindWire` to the tab the overview is showing — the browsed
+    /// switcher card, else the active tab — from the toolbar's "New window" menu.
+    /// No-op until the first config arrives (no tab at all).
     private func addOverviewPane(_ kindWire: String) {
-        guard let tabId = overviewViewModel.activeTabId else { return }
+        guard let tabId = overviewViewModel.targetTabId else { return }
         overviewViewModel.addPane(tabId: tabId, kindWire: kindWire)
     }
 
@@ -390,7 +396,7 @@ struct TreeView: View {
             case .overview:
                 OverviewView(
                     viewModel: overviewViewModel,
-                    onOpenTerminal: onOpenTerminal,
+                    onOpenTerminal: onDiveTerminal,
                     onOpenFileBrowser: onOpenFileBrowser,
                     onOpenGit: onOpenGit
                 )

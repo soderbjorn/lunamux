@@ -39,6 +39,30 @@ final class OverviewViewModel {
     /// disabling the pager so horizontal drags move panes instead of paging.
     private(set) var editTabId: String?
 
+    /// The id of the world these ``tabs`` belong to, or `nil` for a pre-1.9
+    /// world-unaware config. A world shows a disjoint tab list, so the switcher
+    /// re-centres from scratch when it changes rather than keeping a stale index.
+    private(set) var worldId: String?
+
+    /// The tab whose card the switcher row is on, published by `OverviewView`
+    /// (nil while the overview is not on screen).
+    ///
+    /// Browsing the row deliberately never activates a tab server-side — only
+    /// opening a pane does — so this, not ``activeTabId``, is what the toolbar's
+    /// New window and Layout actions must target; otherwise they land on an
+    /// off-screen tab. See ``targetTabId``.
+    var browsedTabId: String?
+
+    /// The switcher row's position and physics. Owned here rather than by the
+    /// view so the row stays on the browsed card across a dive into a pane and
+    /// back, and across the overview being rebuilt for a theme change.
+    let switcher = SwitcherMotion()
+
+    /// The world the switcher row was last centred for (`""` for a world-unaware
+    /// config), or `nil` before it ever was. `OverviewView` re-centres on the
+    /// active tab when this differs from ``worldId``.
+    @ObservationIgnored var switcherSeededWorld: String?
+
     /// The pane being actively dragged (moved or resized) plus its live,
     /// uncommitted geometry, or `nil`. The canvas renders this pane at
     /// `drag.box` for lag-free feedback and commits on release via `endDrag()`.
@@ -79,15 +103,20 @@ final class OverviewViewModel {
     /// show its disconnected placeholder.
     var isConnected: Bool { backing != nil }
 
-    /// The active tab's model, or `nil` when there is no active tab. Drives the
-    /// toolbar's layout/pane-count actions.
-    var activeTab: Client.OverviewBackingViewModel.OverviewTab? {
-        tabs.first { $0.id == activeTabId }
+    /// The tab the toolbar's New window and Layout actions act on: the browsed
+    /// card while it is still a tab of this world, else the server-active tab.
+    var targetTabId: String? {
+        if let browsed = browsedTabId, tabs.contains(where: { $0.id == browsed }) {
+            return browsed
+        }
+        return activeTabId
     }
 
-    /// The active tab's on-canvas pane count (minimized panes excluded) — the
+    /// The target tab's on-canvas pane count (minimized panes excluded) — the
     /// count the layout-sheet miniatures depict.
-    var activePaneCount: Int { Int(activeTab?.panes.count ?? 0) }
+    var targetPaneCount: Int {
+        Int(tabs.first { $0.id == targetTabId }?.panes.count ?? 0)
+    }
 
     // MARK: - Lifecycle
 
@@ -106,10 +135,12 @@ final class OverviewViewModel {
             let tabs = state.tabs
             let active = state.activeTabId
             let unlisted = state.unlistedTabs
+            let world = state.worldId
             DispatchQueue.main.async {
                 self?.tabs = tabs
                 self?.activeTabId = active
                 self?.unlistedTabs = unlisted
+                if self?.worldId != world { self?.worldId = world }
             }
         }
         flowObserver.observe(flow: backing.editTabId) { [weak self] value in
@@ -162,6 +193,18 @@ final class OverviewViewModel {
     func focusPane(tabId: String, paneId: String) {
         guard let backing else { return }
         Task { try? await backing.focusPane(tabId: tabId, paneId: paneId) }
+    }
+
+    /// Open a pane's tab: activate `tabId` (when `activate`) and then focus
+    /// `paneId`, in that order, in one task — two separate tasks could reach the
+    /// server the other way round. Called by `OverviewView` when diving into a
+    /// pane, the only thing that commits a tab server-side.
+    func activateAndFocus(tabId: String, paneId: String, activate: Bool) {
+        guard let backing else { return }
+        Task {
+            if activate { try? await backing.setActiveTab(tabId: tabId) }
+            try? await backing.focusPane(tabId: tabId, paneId: paneId)
+        }
     }
 
     /// Add a new pane of `kindWire` (`"terminal"` / `"fileBrowser"` / `"git"`)
