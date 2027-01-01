@@ -8,6 +8,9 @@
  * - **getPathForFile** -- resolves a dragged-and-dropped `File` object to its
  *   absolute filesystem path (Electron 32+ replacement for the removed
  *   `File.path` property).
+ * - **fetchSiteFile**, **updateLook**, **updateDownload**, **updateCancel**,
+ *   **updateRestart** and their events -- News & Updates: the website's files,
+ *   and installing a new version of the app.
  *
  * No Node.js APIs are leaked to the renderer beyond what is listed here.
  */
@@ -38,7 +41,87 @@ const appVersionCode = versionCodeArg
   ? versionCodeArg.substring("--lunamux-version-code=".length)
   : "";
 
+// Whether this app can replace itself with a newer version: only the packaged
+// Mac app can.
+const selfUpdate = (process.argv || []).includes("--lunamux-self-update=true");
+
 contextBridge.exposeInMainWorld("electronApi", {
+  /**
+   * Whether the app can install a new version itself. When false, News &
+   * Updates links to the website's download page instead.
+   *
+   * @type {boolean}
+   */
+  selfUpdate,
+
+  /**
+   * Reads `versions.json` or `news.json` from the website. The main process
+   * fetches it, because only there can the app say in its own words who asks.
+   *
+   * @param {string} file - One of the two names; anything else gives `null`.
+   * @returns {Promise<string|null>} The text, or `null` when it could not be had.
+   */
+  fetchSiteFile: (file) => ipcRenderer.invoke("fetch-site-file", file),
+
+  /**
+   * Tells the updater which build is the newest, after each check. A download
+   * of it that is already on disk becomes ready; any other is thrown away.
+   *
+   * @param {{code: number, url: string, size: number, sha256: string}|null} build
+   * @returns {Promise<object>} The updater's state: see `updates.js`.
+   */
+  updateLook: (build) => ipcRenderer.invoke("update-look", build),
+
+  /**
+   * Starts downloading `build`. How it goes arrives through {@link onUpdateState}.
+   *
+   * @param {{code: number, url: string, size: number, sha256: string}} build
+   * @returns {Promise<void>}
+   */
+  updateDownload: (build) => ipcRenderer.invoke("update-download", build),
+
+  /**
+   * Stops the download that is under way.
+   *
+   * @returns {Promise<void>}
+   */
+  updateCancel: () => ipcRenderer.invoke("update-cancel"),
+
+  /**
+   * Restarts into the downloaded version. That stops the background server and
+   * every terminal in it, so unless `agreed` is true it first answers how many
+   * there are and does nothing.
+   *
+   * @param {boolean} agreed - Whether the person has said yes to that.
+   * @returns {Promise<number>} The number of terminals it would end, `-1` when
+   *   the server could not say, or `0` when the restart has begun.
+   */
+  updateRestart: (agreed) => ipcRenderer.invoke("update-restart", agreed === true),
+
+  /**
+   * Subscribes to the updater's state.
+   *
+   * @param {(state: object) => void} handler
+   * @returns {() => void} Unsubscribe function that detaches the listener.
+   */
+  onUpdateState: (handler) => {
+    const wrapped = (_event, state) => handler(state);
+    ipcRenderer.on("update-state", wrapped);
+    return () => ipcRenderer.removeListener("update-state", wrapped);
+  },
+
+  /**
+   * Subscribes to the "Check for Updates…" item in the app menu.
+   *
+   * @param {() => void} handler
+   * @returns {() => void} Unsubscribe function that detaches the listener.
+   */
+  onCheckForUpdates: (handler) => {
+    const wrapped = () => handler();
+    ipcRenderer.on("check-for-updates", wrapped);
+    return () => ipcRenderer.removeListener("check-for-updates", wrapped);
+  },
+
   /**
    * Resolves a drag-and-dropped `File` object to its absolute filesystem path.
    *

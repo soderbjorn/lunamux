@@ -6,9 +6,9 @@
  * its Restore button — is reachable at any time; when there is nothing new it is
  * rendered muted/grayed (`muted = true`) rather than hidden. With content it uses
  * the theme accent, matching the other toolbar icons, and its tint pulses
- * continuously when there is actual news so it reads as a call-to-action,
- * mirroring the desktop and iOS bells. When only a version update is available
- * (no news) the bell shows coloured but static.
+ * continuously when there is news or a version that was not there when the
+ * screen was left last, mirroring the desktop and iOS bells. An update that has
+ * been looked at shows it coloured but static.
  *
  * @see HostsScreen
  * @see TreeScreen
@@ -30,7 +30,7 @@ import androidx.compose.runtime.getValue
 
 /**
  * Render the toolbar bell that opens the "News & Updates" screen, pulsing its
- * tint between the full accent colour and a dimmed variant when there is news.
+ * tint between the full accent colour and a dimmed variant when there is something unseen.
  *
  * Called from the Servers/Sessions top-bar `actions` slots — always shown, so the
  * screen is reachable at any time. When [muted] is true (nothing new) it renders

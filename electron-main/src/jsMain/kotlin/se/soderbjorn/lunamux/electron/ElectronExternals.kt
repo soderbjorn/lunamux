@@ -58,6 +58,13 @@ external val desktopCapturer: dynamic
  */
 external val systemPreferences: dynamic
 
+/**
+ * Electron `autoUpdater` module (Squirrel.Mac) — replaces the app with a newer,
+ * equally signed one. Declared `dynamic` because it is only handed on to
+ * `electron/updates.js` and asked to `quitAndInstall()` by [AppUpdates].
+ */
+external val autoUpdater: dynamic
+
 external interface ElectronApp {
     val isPackaged: Boolean
     val dock: ElectronDock?
