@@ -38,13 +38,22 @@ internal fun launchCmd(cmd: WindowCommand) {
 }
 
 /**
+ * Whether the user has agreed to a quit that also stops the server, so that
+ * losing the connection is expected. Set by main.kt's quit-confirmation
+ * handler, and cleared when the main process says the quit was called off.
+ *
+ * @see updateAggregateStatus
+ */
+internal var quittingWithServer = false
+
+/**
  * Checks all PTY connection states and shows/hides the disconnected
  * modal accordingly.
  */
 internal fun updateAggregateStatus() {
     val ptyDisconnected = connectionState.values.any { it == "disconnected" }
-    // While an update restarts the app the server is stopped on purpose.
-    val expected = MacUpdater.update.step == MacUpdate.Step.RESTARTING
+    // The server is stopped on purpose while an update restarts the app, and by a quit that was asked to.
+    val expected = quittingWithServer || MacUpdater.update.step == MacUpdate.Step.RESTARTING
     if ((!windowSocketConnected || ptyDisconnected) && !expected) showDisconnectedModal()
     else hideDisconnectedModal()
 }

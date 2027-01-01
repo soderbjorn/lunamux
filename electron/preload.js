@@ -457,6 +457,20 @@ contextBridge.exposeInMainWorld("electronApi", {
   respondQuitConfirmation: (result) =>
     ipcRenderer.invoke("quit-confirmation-result", result),
 
+  /**
+   * Subscribes to the main process calling off a quit that was already
+   * confirmed: the server would not stop, and the user chose to stay. The
+   * renderer then reports a lost connection again.
+   *
+   * @param {() => void} handler - Called with no arguments on each event.
+   * @returns {() => void} Unsubscribe function.
+   */
+  onQuitCancelled: (handler) => {
+    const wrapped = () => handler();
+    ipcRenderer.on("quit-cancelled", wrapped);
+    return () => ipcRenderer.removeListener("quit-cancelled", wrapped);
+  },
+
   // --- macOS native fullscreen state ---------------------------------------
 
   /**
