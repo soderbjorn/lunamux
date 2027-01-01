@@ -56,6 +56,7 @@ import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
 import se.soderbjorn.lunamux.client.CHECK_ON_EVERY_STARTUP
 import se.soderbjorn.lunamux.client.SAMPLE_NEWS_MANIFEST
@@ -168,6 +169,7 @@ class NewsUpdatesBackingViewModel(
     // news.json carry `//` and `/* */` comments (e.g. to temporarily "comment
     // out" an item) and tolerate a trailing comma without failing the whole
     // parse. ignoreUnknownKeys keeps forward-compatibility with future fields.
+    @OptIn(ExperimentalSerializationApi::class)
     private val json = Json {
         ignoreUnknownKeys = true
         allowComments = true

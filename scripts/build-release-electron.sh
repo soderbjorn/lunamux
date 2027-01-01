@@ -18,10 +18,11 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
+source scripts/mac-signing.sh
+
 # --no-daemon so a stale daemon doesn't reuse cached env vars.
 ./gradlew --no-daemon :electron:dist
 
-IDENTITY="Developer ID Application: Robert Söderbjörn (CCJP95ZXG4)"
 DMG="$(ls -t electron/dist/Lunamux-*.dmg | head -1)"
 echo "==> Built: $DMG"
 
@@ -30,7 +31,7 @@ echo "==> Built: $DMG"
 # -> staple; without the signature, spctl reports "no usable signature" on the
 # container even after stapling.
 echo "==> Signing DMG container..."
-codesign --force --timestamp --sign "$IDENTITY" "$DMG"
+codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG"
 
 echo "==> Notarizing DMG container..."
 xcrun notarytool submit "$DMG" \

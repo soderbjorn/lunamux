@@ -44,6 +44,7 @@ all_running() { pgrep -f -- "^$place/installed/" || true; }
 [[ -z "$(app_running)" ]] || refuse "it is running already. Quit $name first."
 
 if $rebuild || [[ ! -f "$place/built" ]]; then
+  source "$root/scripts/mac-signing.sh"
   rm -rf "$place"
   mkdir -p "$place"
   echo "==> Staging the server, the Java runtime and the app"

@@ -14,7 +14,8 @@
 set -euo pipefail
 
 JAR="${1:?usage: sign-server-jar-natives.sh <path-to-server.jar>}"
-IDENTITY="${SIGN_IDENTITY:-Developer ID Application: Robert Söderbjörn (CCJP95ZXG4)}"
+# The certificate, as SIGN_IDENTITY.
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/mac-signing.sh"
 
 JAR="$(cd "$(dirname "$JAR")" && pwd)/$(basename "$JAR")"
 WORK="$(mktemp -d)"
@@ -31,7 +32,7 @@ signed=()
 while IFS= read -r f; do
     if file "$f" | grep -q 'Mach-O'; then
         codesign --force --options runtime --timestamp \
-            --sign "$IDENTITY" "$f"
+            --sign "$SIGN_IDENTITY" "$f"
         signed+=("${f#./}")
     fi
 done < <(find . -type f)
