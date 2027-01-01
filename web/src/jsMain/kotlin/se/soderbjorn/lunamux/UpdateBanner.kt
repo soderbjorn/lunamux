@@ -53,7 +53,10 @@ internal object UpdateBanner {
         bar.appendChild(element("span", "update-banner-says", update.line(version)).also { it.setAttribute("role", "status") })
         if (update.step == MacUpdate.Step.DOWNLOADING) {
             bar.appendChild(progressBar(version))
-            bar.appendChild(element("span", "update-so-far", update.soFar))
+            // Room for the last number from the start, so that the line does not grow on the way.
+            val soFar = element("span", "update-so-far", update.soFar)
+            soFar.style.minWidth = "${update.copy(got = update.size).soFar.length}ch"
+            bar.appendChild(soFar)
         }
         // The one that matters is last here, beside the cross.
         updateButtons(version).reversed().forEach { bar.appendChild(it) }

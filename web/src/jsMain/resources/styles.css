@@ -1683,6 +1683,7 @@ body.appearance-light .about-link {
 }
 .update-so-far {
     flex: 0 0 auto;
+    text-align: right;
     white-space: nowrap;
     font-size: 12px;
     font-variant-numeric: tabular-nums;
@@ -1691,11 +1692,14 @@ body.appearance-light .about-link {
 /* Under the bar at the top, over whatever is there, and under every dialog. */
 .update-banner {
     position: fixed;
-    left: 50%;
+    /* Centred by its margins: with left: 50% it would wrap at half the window. */
+    left: 0;
+    right: 0;
     top: calc(var(--dt-topbar-h, 40px) + 10px);
     z-index: 9000;
-    transform: translateX(-50%);
+    width: fit-content;
     max-width: min(720px, calc(100vw - 48px));
+    margin: 0 auto;
     display: flex;
     align-items: center;
     gap: 10px;
@@ -1715,7 +1719,14 @@ body.appearance-light .about-link {
     margin-right: 8px;
 }
 .update-banner > .update-bar {
-    flex: 0 0 140px;
+    /* A width, not a basis: an empty box counts for nothing when the line measures itself. It gives way before the words do. */
+    flex: 0 99 auto;
+    width: 140px;
+    min-width: 48px;
+}
+/* So that the words are not squeezed away in a narrow window. */
+@media (max-width: 540px) {
+    .update-banner > .update-bar { display: none; }
 }
 .update-banner > .news-button {
     flex: 0 0 auto;
