@@ -759,8 +759,17 @@ private fun start() {
                 val payload = js("({})")
                 payload.confirmed = result.confirmed
                 payload.killServer = result.killServer
+                // Before the server is told to stop, so that "Connection lost" does not flash by.
+                quittingWithServer = result.confirmed && result.killServer
                 electronApi.respondQuitConfirmation(payload)
             }
+        })
+    }
+    // The server would not stop and the user chose to stay: a lost connection is news again.
+    if (electronApi?.onQuitCancelled != null) {
+        electronApi.onQuitCancelled({
+            quittingWithServer = false
+            updateAggregateStatus()
         })
     }
 

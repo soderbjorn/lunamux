@@ -614,6 +614,8 @@ private fun requestQuit() {
                     app.quit()
                 } else {
                     quitInProgress = false
+                    // The renderer keeps quiet about a lost connection since it confirmed this quit.
+                    mainWindow?.takeIf { !it.isDestroyed() }?.webContents?.send("quit-cancelled")
                 }
             }
         } else {

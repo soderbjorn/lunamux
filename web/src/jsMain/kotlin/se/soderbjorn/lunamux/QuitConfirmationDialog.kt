@@ -4,9 +4,9 @@
  * Shown by the Electron main process before any quit intent (Cmd-Q,
  * menu Quit, window close button) actually quits the app. The user
  * confirms or cancels the quit, and can opt in to also stopping the
- * background server — needed only when installing a new Lunamux
- * version, since terminal sessions are intentionally long-lived and
- * survive normal restarts.
+ * background server. Terminal sessions are intentionally long-lived and
+ * survive normal restarts, so the server is left running otherwise; an
+ * update stops it by itself (see [MacUpdater]).
  *
  * The modal reuses the toolkit's `.dt-modal*` classes for consistent
  * appearance with other Lunamux dialogs (close-pane confirmation,
@@ -106,8 +106,8 @@ fun showQuitConfirmationDialog(onResult: (QuitConfirmationResult) -> Unit) {
         val labelHint = document.createElement("div") as HTMLElement
         labelHint.style.opacity = "0.75"
         labelHint.style.marginTop = "2px"
-        labelHint.textContent = "Only check this if you want to install a new version " +
-            "of Lunamux. All running terminal sessions will be terminated."
+        labelHint.textContent = "What is running in your terminals will stop. " +
+            "Your layout and scrollback are kept."
         killLabel.appendChild(labelHint)
 
         killRow.appendChild(checkbox)
