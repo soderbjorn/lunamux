@@ -16,7 +16,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Typography
@@ -89,7 +88,8 @@ class MainActivity : ComponentActivity() {
             val colorScheme = if (isSystemInDarkTheme()) LunamuxDarkColorScheme else LunamuxLightColorScheme
             MaterialTheme(colorScheme = colorScheme) {
                 Surface(
-                    modifier = Modifier.fillMaxSize().safeDrawingPadding(),
+                    // LunamuxApp keeps clear of the system bars itself, once it knows the theme they stand on.
+                    modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
                 ) {
                     LunamuxApp(applicationContext = applicationContext)

@@ -1,3 +1,6 @@
+/*
+ * Changed for Lunamux from the version in Termux: is no longer final. See LICENSE.md in this module.
+ */
 package com.termux.terminal;
 
 import android.annotation.SuppressLint;

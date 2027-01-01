@@ -488,7 +488,7 @@ body.appearance-light .terminal-inner .xterm-viewport {
        to avoid a double frame. Uses `--t-surface` so the pane reads as one
        uniform surface (white on Termtastic Light) — the pane border, not a
        darker frame, delineates it. */
-    background: var(--t-surface, var(--surface));
+    background: var(--dt-window-bg, var(--t-surface, var(--surface)));
     border-radius: 6px;
     overflow: hidden;
 }
@@ -509,7 +509,7 @@ body.appearance-light .terminal-inner .xterm-viewport {
    the canvas from `bg`. When the canvas moved to `surface` this rule was left
    behind, so the strip has been a visibly darker band ever since.) */
 .terminal-cell[data-content-kind='terminal'] {
-    background: var(--t-surface, var(--surface));
+    background: var(--dt-window-bg, var(--t-surface, var(--surface)));
 }
 
 /* Inset body kinds on left + bottom to reveal the cell's chrome-titlebar
@@ -712,7 +712,7 @@ body.appearance-light .terminal-inner .xterm-viewport {
     min-height: 0;
     /* Terminal content sits on the pane surface (white on Termtastic Light),
        one level above the `--t-bg` canvas. */
-    background: var(--t-surface, var(--t-bg));
+    background: var(--dt-window-bg, var(--t-surface, var(--t-bg)));
     /* Fully rectangular: the .terminal-cell frame paints the rounded
        outer window via its own border-radius + overflow:hidden and the
        chrome-coloured frame sits between this rectangle and the cell
@@ -920,7 +920,7 @@ body.appearance-light .terminal-inner .xterm-viewport {
     min-height: 0;
     display: flex;
     flex-direction: row;
-    background: var(--background, #1e1e1e);
+    background: var(--dt-window-bg, var(--background, #1e1e1e));
 }
 
 
@@ -959,7 +959,7 @@ body.appearance-light .terminal-inner .xterm-viewport {
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     font-size: 14px;
     line-height: 1.6;
-    background: var(--surface, #252526);
+    background: var(--dt-window-bg, var(--surface, #252526));
 }
 /* Source code / binary view: drop the prose padding so .file-source can use
    the full viewport. Keeps the markdown padding intact for prose files. */
@@ -1372,295 +1372,375 @@ body.appearance-light .about-link {
     color: var(--accent, #0e639c);
 }
 
-/* ── News dialog ──────────────────────────────────────────────────────
-   Modal opened from the "News" pill (desktop build), listing each
-   unconfirmed news item as a card. Reuses the .pane-modal overlay/card
-   chrome (see AboutDialog); these rules style the per-item cards and
-   their dismiss animation. See NewsDialog.kt. */
+/* ── News & Updates ───────────────────────────────────────────────────
+   The dialog the bell opens (NewsDialog.kt) and the line at the top about a
+   new version (UpdateBanner.kt). The design is Omnivern's: the app's own
+   version on the left, the news on the right, and one over the other in a
+   narrow window. */
+#update-ask-dialog {
+    z-index: 100001;
+}
 .pane-modal.news-dialog {
-    width: 680px;
-    min-width: 320px;
-    max-width: 90vw;
-    /* Fixed size: the dialog is always the same height regardless of how many
-       items it lists, and the card list scrolls inside it. */
-    height: 85vh;
-    max-height: 90vh;
-    /* 28px is the dialog's horizontal inset; .news-list breaks out past it on
-       the right (negative margin) so its scrollbar sits flush to the edge. */
-    --news-inset: 28px;
-    padding: 24px var(--news-inset) 20px;
     display: flex;
     flex-direction: column;
-}
-/* Scroll the card list when there are too many items to fit, leaving the
-   title and close button pinned. `min-height: 0` lets the flex child shrink
-   below its content height so the overflow actually scrolls.
-
-   The negative right margin cancels the dialog's right padding so the list box
-   reaches the window edge and its scrollbar sits flush there instead of
-   colliding with the card content; the matching right padding re-insets the
-   cards from the scrollbar, mirroring the left edge. The pinned title and
-   footer keep the dialog's symmetric padding untouched.
-
-   The top margin drops the scrolling list below the modal's pinned close (×)
-   button (top: 12px, ~30px tall ⇒ reaches ~42px from the dialog top). The title
-   is hidden whenever there are cards, so without this the list would run right up
-   to the dialog top and the first card — or any card scrolled to the top — would
-   slide under the close button; since the cards are positioned and come later in
-   the DOM, their own top-right close buttons painted over and obscured the
-   dialog's close button (see issue #64). Starting the list (and its overflow
-   clip) below the button keeps that corner clear in every scroll position. */
-.news-list {
-    flex: 1 1 auto;
-    min-height: 0;
-    overflow-y: auto;
-    margin: 24px calc(-1 * var(--news-inset)) 0 0;
-    padding: 0 var(--news-inset) 0 0;
-}
-/* One news item. The collapse animation (opacity + slide + height/spacing
-   to zero) plays when .news-card-dismissing is added; NewsDialog removes
-   the element on transitionend. overflow:hidden lets max-height animate. */
-.news-card {
-    position: relative;
-    /* Raised surface + neutral hairline, mirroring the Android/iOS news cards
-       (surface.raised fill, secondary-text border at ~30% alpha) so each card
-       reads as a distinct card against the near-black modal. */
-    background: var(--t-surface, var(--surface, #2C2C2E));
-    border: 1px solid color-mix(in srgb, var(--text-secondary, #8E8E93) 30%, transparent);
-    border-radius: 10px;
-    padding: 16px 36px 16px 16px;
-    margin-bottom: 14px;
-    max-height: 600px;
-    opacity: 1;
-    overflow: hidden;
-    transition:
-        opacity 160ms ease,
-        transform 160ms ease,
-        max-height 220ms ease,
-        margin 220ms ease,
-        padding 220ms ease,
-        border-width 220ms ease;
-}
-.news-card:last-child {
-    margin-bottom: 0;
-}
-.news-card-dismissing {
-    opacity: 0;
-    transform: translateX(16px);
-    max-height: 0;
-    margin-bottom: 0;
-    padding-top: 0;
-    padding-bottom: 0;
-    border-top-width: 0;
-    border-bottom-width: 0;
-}
-/* Per-card close (×), mirroring .pane-modal-close but scoped to the card's
-   top-right corner. */
-.news-card-close {
-    position: absolute;
-    top: 6px;
-    right: 8px;
-    width: 22px;
-    height: 22px;
+    width: min(860px, calc(100vw - 32px));
+    min-width: 0;
+    max-width: none;
+    max-height: calc(100vh - 48px);
     padding: 0;
-    border: none;
-    background: transparent;
-    color: var(--text-secondary, #999);
-    font-size: 18px;
-    line-height: 1;
-    cursor: pointer;
-    border-radius: 6px;
+    overflow: hidden;
+    outline: none;
+    background: var(--t-surface);
+    color: var(--t-text);
+    font-size: 14px;
+    line-height: 1.5;
+    text-align: left;
 }
-.news-card-close:hover {
-    color: var(--text-primary, #d4d4d4);
-    background: color-mix(in srgb, var(--lunamux-orange, #F4B869) 16%, transparent);
+.news-head {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 9px 10px 9px 24px;
+    border-bottom: 1px solid var(--t-border);
 }
-.news-card-date {
-    display: block;
-    font-size: 11px;
-    color: var(--text-secondary, #999);
-    margin-bottom: 4px;
-}
-/* Headline of a news card. Larger and heavier than the body, with a touch of
-   negative letter-spacing, so each item reads as its own distinct headline
-   rather than a run-on of body text. */
-.news-card-title {
-    margin: 0 0 8px;
+.news-head-title {
+    margin: 0;
     font-size: 16px;
-    font-weight: 700;
-    line-height: 1.3;
-    letter-spacing: -0.01em;
-    color: var(--text-primary, #d4d4d4);
-}
-/* Plain-text body. `white-space: pre-wrap` preserves any author-intended
-   line breaks while still wrapping long lines. */
-.news-card-body {
-    font-size: 13px;
-    line-height: 1.5;
-    color: var(--text-primary, #d4d4d4);
-    white-space: pre-wrap;
-}
-/* Optional "Learn more" button, shown when the item has a url. Opens the link
-   in the user's default browser (see NewsDialog.kt). */
-.news-card-link {
-    margin-top: 10px;
-    padding: 5px 12px;
-    border: 1px solid color-mix(in srgb, var(--lunamux-orange, #F4B869) 40%, transparent);
-    border-radius: 6px;
-    background: color-mix(in srgb, var(--lunamux-orange, #F4B869) 12%, transparent);
-    color: var(--text-primary, #d4d4d4);
-    font-size: 12px;
     font-weight: 600;
-    cursor: pointer;
+    color: var(--t-text);
 }
-.news-card-link:hover {
-    background: color-mix(in srgb, var(--lunamux-orange, #F4B869) 22%, transparent);
-}
-
-/* Section heading inside the combined News & Updates dialog ("New update" /
-   "News"). Larger than a card title but smaller than the modal title, so the
-   two sections read as distinct headlines — matching the mobile screen. */
-.news-section-header {
-    margin: 0 0 10px;
-    font-size: 17px;
-    font-weight: 700;
-    /* Brightest text token so the "New update" / "News" headings read white on
-       Termtastic Dark, matching the modal title and other screen headings. */
-    color: var(--t-text-bright, var(--text-primary, #d4d4d4));
-}
-/* The "New update" card: version text + a Download button. A slightly stronger
-   accent border than the news cards marks it out as the primary item, and the
-   bottom margin separates it from the News section that follows. */
-.news-update-card {
-    /* Raised surface (matching the news cards and the mobile update card) with
-       a stronger accent border that marks it out as the primary item. */
-    position: relative;
-    background: var(--t-surface, var(--surface, #2C2C2E));
-    border: 1px solid color-mix(in srgb, var(--lunamux-orange, #F4B869) 45%, transparent);
-    border-radius: 10px;
-    /* Right padding leaves room for the close (×) button. */
-    padding: 14px 36px 14px 14px;
-    margin-bottom: 22px;
-    /* Same collapse animation as the news cards: overflow + max-height let the
-       box animate to zero height when .news-card-dismissing is added. */
-    max-height: 600px;
-    opacity: 1;
-    overflow: hidden;
-    transition:
-        opacity 160ms ease,
-        transform 160ms ease,
-        max-height 220ms ease,
-        margin 220ms ease,
-        padding 220ms ease,
-        border-width 220ms ease;
-}
-/* Close (×) on the update box, mirroring .news-card-close. Dismisses the update
-   ("seen, don't remind me") — see NewsDialog.kt. */
-.news-update-close {
-    position: absolute;
-    top: 6px;
-    right: 8px;
-    width: 22px;
-    height: 22px;
+.news-icon-button {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
     padding: 0;
     border: none;
+    border-radius: 7px;
     background: transparent;
-    color: var(--text-secondary, #999);
-    font-size: 18px;
-    line-height: 1;
-    cursor: pointer;
-    border-radius: 6px;
-}
-.news-update-close:hover {
-    color: var(--text-primary, #d4d4d4);
-    background: color-mix(in srgb, var(--lunamux-orange, #F4B869) 16%, transparent);
-}
-.news-update-text {
-    font-size: 13px;
-    line-height: 1.5;
-    color: var(--text-primary, #d4d4d4);
-    margin-bottom: 12px;
-}
-/* Prominent filled Download button — more emphasis than the news "Learn more"
-   link — mirroring the mobile screen's primary update action. */
-.news-update-download {
-    padding: 7px 16px;
-    border: none;
-    border-radius: 6px;
-    background: var(--lunamux-orange, #F4B869);
-    color: #1b1b1b;
-    font-size: 13px;
-    font-weight: 700;
+    color: var(--t-text-dim);
     cursor: pointer;
 }
-.news-update-download:hover {
-    background: color-mix(in srgb, var(--lunamux-orange, #F4B869) 85%, #fff);
+.news-icon-button:hover {
+    background: color-mix(in srgb, var(--t-text) 10%, transparent);
+    color: var(--t-text);
 }
-
-/* Empty-state placeholder shown when there is no update and no news. The bell is
-   always clickable, so an empty screen is a normal state rather than a closed
-   dialog. Centred, muted, and given some breathing room. */
-.news-empty {
+.news-icon-button svg,
+.news-more svg {
+    pointer-events: none;
+}
+.news-icon-button.turns svg {
+    animation: news-turn 1s linear infinite;
+}
+@keyframes news-turn { to { transform: rotate(1turn); } }
+.news-button {
     display: flex;
     align-items: center;
     justify-content: center;
-    min-height: 120px;
-    padding: 24px;
-    color: var(--text-secondary, #8E8E93);
-    font-size: 14px;
+    box-sizing: border-box;
+    border: 1px solid var(--t-border);
+    border-radius: 8px;
+    background: transparent;
+    color: var(--t-text);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+}
+.news-button:hover {
+    background: color-mix(in srgb, var(--t-text) 8%, transparent);
+}
+.news-button.primary {
+    border-color: transparent;
+    background: var(--t-accent);
+    color: var(--t-accent-on, var(--t-bg));
+}
+.news-button.primary:hover {
+    background: color-mix(in srgb, var(--t-accent) 88%, var(--t-text));
+}
+.news-button:focus-visible,
+.news-icon-button:focus-visible,
+.news-restore:focus-visible,
+.news-more:focus-visible,
+.news-list:focus-visible {
+    outline: 2px solid var(--t-accent);
+    outline-offset: 2px;
+}
+.news-list:focus-visible {
+    outline-offset: -2px;
+}
+.news-halves {
+    flex: 0 1 auto;
+    display: flex;
+    flex-wrap: wrap;
+    min-height: 0;
+    overflow-y: auto;
+}
+.news-app {
+    flex: 1 1 270px;
+    min-width: 0;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    gap: 22px;
+    padding: 28px 24px 14px;
+    background: var(--t-surface-alt);
+}
+.news-app-head {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 16px;
     text-align: center;
 }
-
-/* Pinned footer holding the two actions, separated from the scrolling list by a
-   hairline. Stays put while .news-list scrolls. The buttons are pushed to opposite
-   ends (Check now at the leading edge, Restore at the trailing edge); Restore also
-   carries margin-left:auto so it stays hard right even when Check now is hidden
-   (feature flag off) and it is the footer's only child. */
-.news-dialog-footer {
-    flex: 0 0 auto;
-    margin-top: 12px;
-    padding-top: 12px;
-    border-top: 1px solid color-mix(in srgb, var(--text-secondary, #8E8E93) 24%, transparent);
+.news-app-icon {
+    display: block;
+    width: 88px;
+    height: 88px;
+}
+.news-app-name {
+    font-size: 20px;
+    line-height: 1.25;
+    font-weight: 600;
+}
+.news-app-under {
+    margin-top: 4px;
+    font-size: 13px;
+    color: var(--t-text-dim);
+    font-variant-numeric: tabular-nums;
+}
+.news-app-buttons {
     display: flex;
-    justify-content: space-between;
+    flex-direction: column;
+    gap: 10px;
+}
+.news-app-buttons > .news-button {
+    min-height: 44px;
+    padding: 0 16px;
+}
+.news-app-progress {
+    display: flex;
+    align-items: center;
     gap: 8px;
+    min-height: 44px;
 }
-/* "Restore dismissed news & updates" — a secondary outline button (same visual
-   base as .news-card-link) that brings every dismissed item back. */
-.news-restore-btn {
-    /* Keep Restore hard right even as the footer's sole child (Check now hidden). */
-    margin-left: auto;
-    padding: 6px 14px;
-    border: 1px solid color-mix(in srgb, var(--lunamux-orange, #F4B869) 40%, transparent);
-    border-radius: 6px;
-    background: color-mix(in srgb, var(--lunamux-orange, #F4B869) 12%, transparent);
-    color: var(--text-primary, #d4d4d4);
+.news-app-progress > .update-bar {
+    flex: 1 1 auto;
+}
+.news-app-foot {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    margin-top: auto;
+    padding-left: 20px;
+    white-space: nowrap;
     font-size: 12px;
-    font-weight: 600;
+    color: var(--t-text-dim);
+}
+.news-restore {
+    align-self: center;
+    margin: auto 0 -20px;
+    padding: 7px 6px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    font: inherit;
+    font-size: 12px;
+    color: var(--t-text-dim);
     cursor: pointer;
 }
-.news-restore-btn:hover {
-    background: color-mix(in srgb, var(--lunamux-orange, #F4B869) 22%, transparent);
+.news-restore + .news-app-foot {
+    margin-top: 0;
 }
-/* "Check now" — a sibling of .news-restore-btn in the footer that triggers an
-   out-of-band manifest check. Shares the same secondary outline-button base;
-   greys out (via :disabled) while a check is in flight. */
-.news-check-now-btn {
-    padding: 6px 14px;
-    border: 1px solid color-mix(in srgb, var(--lunamux-orange, #F4B869) 40%, transparent);
-    border-radius: 6px;
-    background: color-mix(in srgb, var(--lunamux-orange, #F4B869) 12%, transparent);
-    color: var(--text-primary, #d4d4d4);
+.news-restore:hover {
+    color: var(--t-text);
+    text-decoration: underline;
+}
+.news-list {
+    flex: 999 1 480px;
+    min-width: 0;
+    height: min(520px, calc(100vh - 150px));
+    box-sizing: border-box;
+    padding: 4px 14px 4px 28px;
+    overflow-y: auto;
+    scrollbar-gutter: stable;
+    user-select: text;
+}
+/* A grid, so that it can shrink from whatever height it has. */
+.news-item {
+    display: grid;
+    grid-template-rows: 1fr;
+    border-top: 1px solid transparent;
+}
+.news-item + .news-item {
+    border-top-color: var(--t-border);
+}
+.news-item-in {
+    position: relative;
+    min-width: 0;
+    min-height: 0;
+    padding: 22px 36px 22px 0;
+}
+.news-item-in > .news-dismiss {
+    position: absolute;
+    top: 14px;
+    right: -8px;
+    opacity: 0.55;
+    transition: opacity 0.15s;
+}
+.news-item:hover .news-dismiss,
+.news-dismiss:focus-visible {
+    opacity: 1;
+}
+.news-item.leaves {
+    overflow: hidden;
+    pointer-events: none;
+    animation: news-leaves 340ms cubic-bezier(0.3, 0, 0.15, 1) forwards;
+}
+.news-item.leaves > .news-item-in {
+    overflow: hidden;
+    animation: news-leaves-in 340ms cubic-bezier(0.3, 0, 0.15, 1) forwards;
+}
+@keyframes news-leaves {
+    35% { grid-template-rows: 1fr; border-top-width: 1px; }
+    to { grid-template-rows: 0fr; border-top-width: 0; }
+}
+@keyframes news-leaves-in {
+    35% { padding-top: 22px; padding-bottom: 22px; }
+    60% { opacity: 0; }
+    to { opacity: 0; transform: translateX(48px); padding-top: 0; padding-bottom: 0; }
+}
+.news-date {
+    display: flex;
+    align-items: center;
+    gap: 10px;
     font-size: 12px;
+    color: var(--t-text-dim);
+}
+.news-fresh {
+    padding: 0 7px;
+    border-radius: 99px;
+    background: color-mix(in srgb, var(--t-accent) 22%, transparent);
+    color: var(--t-text);
+    font-size: 11px;
+    line-height: 18px;
     font-weight: 600;
+}
+.news-title {
+    margin: 3px 0 5px;
+    font-size: 16px;
+    line-height: 1.35;
+    font-weight: 600;
+    color: var(--t-text);
+    overflow-wrap: anywhere;
+}
+.news-body {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    text-wrap: pretty;
+    line-height: 1.55;
+    color: color-mix(in srgb, var(--t-text) 78%, var(--t-surface));
+}
+.news-more {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-top: 8px;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    font: inherit;
+    font-weight: 500;
+    color: var(--t-accent);
     cursor: pointer;
 }
-.news-check-now-btn:hover {
-    background: color-mix(in srgb, var(--lunamux-orange, #F4B869) 22%, transparent);
+.news-more:hover {
+    text-decoration: underline;
 }
-.news-check-now-btn:disabled {
-    opacity: 0.6;
-    cursor: default;
+.news-none {
+    padding: 180px 0;
+    text-align: center;
+    color: var(--t-text-dim);
+}
+@media (max-width: 830px) {
+    .news-list { height: auto; padding-right: 28px; overflow: visible; }
+    .news-none { padding: 40px 0; }
+}
+.update-bar {
+    height: 6px;
+    border-radius: 3px;
+    background: var(--t-border);
+    overflow: hidden;
+}
+.update-bar-fill {
+    height: 100%;
+    border-radius: 3px;
+    background: var(--t-accent);
+}
+.update-so-far {
+    flex: 0 0 auto;
+    text-align: right;
+    white-space: nowrap;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    color: var(--t-text-dim);
+}
+/* Under the bar at the top, over whatever is there, and under every dialog. */
+.update-banner {
+    position: fixed;
+    /* Centred by its margins: with left: 50% it would wrap at half the window. */
+    left: 0;
+    right: 0;
+    top: calc(var(--dt-topbar-h, 40px) + 10px);
+    z-index: 9000;
+    width: fit-content;
+    max-width: min(720px, calc(100vw - 48px));
+    margin: 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 7px 8px 7px 14px;
+    box-sizing: border-box;
+    border: 1px solid color-mix(in srgb, var(--t-accent) 45%, var(--t-border));
+    border-radius: 9px;
+    background: var(--t-surface);
+    color: var(--t-text);
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.28);
+    font-size: 13px;
+    line-height: 1.4;
+}
+.update-banner-says {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin-right: 8px;
+}
+.update-banner > .update-bar {
+    /* A width, not a basis: an empty box counts for nothing when the line measures itself. It gives way before the words do. */
+    flex: 0 99 auto;
+    width: 140px;
+    min-width: 48px;
+}
+/* So that the words are not squeezed away in a narrow window. */
+@media (max-width: 540px) {
+    .update-banner > .update-bar { display: none; }
+}
+.update-banner > .news-button {
+    flex: 0 0 auto;
+    padding: 4px 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    white-space: nowrap;
+}
+.update-banner > .news-icon-button {
+    width: 26px;
+    height: 26px;
+}
+@media (prefers-reduced-motion: reduce) {
+    .news-icon-button.turns svg { animation: none; }
 }
 
 /* ── Pane type modal ── */
@@ -1756,7 +1836,7 @@ body.appearance-light .link-picker-card:hover {
     min-height: 0;
     display: flex;
     flex-direction: row;
-    background: var(--background, #1e1e1e);
+    background: var(--dt-window-bg, var(--background, #1e1e1e));
 }
 .git-list {
     display: flex;
@@ -1764,7 +1844,7 @@ body.appearance-light .link-picker-card:hover {
     min-height: 0;
     min-width: 0;
     overflow: hidden;
-    background: var(--surface, #252526);
+    background: var(--dt-window-bg, var(--surface, #252526));
     border-right: 1px solid var(--separator, #333);
 }
 .git-list-header {
@@ -1920,7 +2000,7 @@ body.appearance-light .link-picker-card:hover {
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    background: var(--surface, #252526);
+    background: var(--dt-window-bg, var(--surface, #252526));
 }
 .git-mode-btn {
     padding: 3px 10px;
@@ -1971,7 +2051,7 @@ body.appearance-light .link-picker-card:hover {
     font-size: inherit;
     line-height: inherit;
     min-width: fit-content;
-    background: var(--t-bg, var(--surface, #252526));
+    background: var(--dt-window-bg, var(--t-bg, var(--surface, #252526)));
 }
 .git-diff-line {
     display: flex;
@@ -2026,7 +2106,7 @@ body.appearance-light .link-picker-card:hover {
     font-size: inherit;
     line-height: inherit;
     min-width: fit-content;
-    background: var(--t-bg, var(--surface, #252526));
+    background: var(--dt-window-bg, var(--t-bg, var(--surface, #252526)));
 }
 .git-split-row {
     display: flex;
@@ -2086,7 +2166,7 @@ body.appearance-light .link-picker-card:hover {
     flex-shrink: 0;
     position: relative;
     overflow: hidden;
-    background: var(--surface, #252526);
+    background: var(--dt-window-bg, var(--surface, #252526));
 }
 .git-graphical-svg {
     position: absolute;
@@ -2889,9 +2969,7 @@ body.appearance-light .lunamux-hotkeys-cap {
 
 /* The bell pulses between the full warning colour and a faded variant to draw
    the eye. The SVG strokes with `currentColor`, so animating `color` (plus a
-   little opacity) pulses the whole glyph. The pulse is gated on
-   `data-tt-news-pulse` so it only animates when there is actual news; a version
-   update on its own shows the static coloured icon. */
+   little opacity) pulses the whole glyph. */
 .tt-news-topbar {
     color: var(--t-warn, #FFD60A);
 }
@@ -3342,7 +3420,7 @@ body[data-tt-news-pulse="1"] .tt-news-topbar {
     height: 100%;
     min-height: 0;
     margin: 0 0 4px 4px; /* same chrome inset as .terminal/.md-view */
-    background: var(--t-bg, var(--terminal-bg));
+    background: var(--dt-window-bg, var(--t-bg, var(--terminal-bg)));
     border-radius: 4px;
     overflow: hidden;
 }
@@ -3481,4 +3559,49 @@ body[data-tt-news-pulse="1"] .tt-news-topbar {
     #overview3d-overlay {
         transition: none;
     }
+}
+
+/* ── Window colour (Lunula's Active window: Tone) ─────────────────────
+   Under Lunula's Tone setting (`FocusStyle.Tone`) each window body is
+   coloured by focus: `--t-window-active` for the active window and
+   `--t-window-idle` for the rest. Lunamux's pane roots each paint their own
+   fill over the whole body, which would keep every window at one colour, so
+   each root paints `var(--dt-window-bg, <its own colour>)` instead (see the
+   rules above): the toolkit publishes `--dt-window-bg` on every window under
+   Tone, and leaves it unset otherwise, so with any other setting the roots
+   keep exactly the colours they always had. The xterm canvas does the same
+   via a transparent theme background (`buildPaneXtermTheme` in
+   WebStateActions.kt), and the web pane's inline root fill reads the same
+   variable (WebBrowserPane.kt).
+
+   Appearance only: nothing here changes what a pane shows, only which
+   surface it sits on. Inputs, toasts, popups and other floating cards keep
+   their own fill. Inside the git diff the added / removed / modified marks
+   stay as they are: the inline gutter bars sit beside the code, and every
+   row tint is translucent rgba, so it reads the same on either window tone. */
+
+/* Sidebar footer (Claude usage, world status). Under Lunula's Blended chrome
+   (`ChromeStyle.Blended`) the toolkit's footer slot already draws one hairline
+   above itself and pads its content, so Lunamux's own divider and inset would
+   double both. The rows become plain muted text in the toolkit's dim tone;
+   their content, order and severity colours are unchanged. */
+:root[data-dt-chrome="blended"] .tt-sidebar-footer {
+    border-top: none;
+    padding: 0;
+}
+:root[data-dt-chrome="blended"] .claude-usage-bar,
+:root[data-dt-chrome="blended"] .world-status-bar {
+    padding-left: 0;
+    padding-right: 0;
+    color: var(--dt-dim-text, var(--t-text-dim, var(--text-secondary)));
+}
+/* The usage bar's own empty state collapses it to nothing; keep that. */
+:root[data-dt-chrome="blended"] .claude-usage-bar.claude-usage-bar-empty {
+    padding: 0;
+}
+:root[data-dt-chrome="blended"] .world-status-bar {
+    border-top-color: var(--t-border, rgba(255, 255, 255, 0.1));
+}
+:root[data-dt-chrome="blended"] .world-status-bar.world-status-empty {
+    border-top: none;
 }

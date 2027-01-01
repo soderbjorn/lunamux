@@ -1,434 +1,247 @@
 /**
- * "News & Updates" modal for the Lunamux desktop (Electron) renderer.
+ * "News & Updates" dialog for the Lunamux desktop (Electron) renderer.
  *
- * Opened from the top-bar bell action (`tt-topbar-news`, built in
- * `LunamuxToolkitBootstrap`; the bell is always visible but rendered muted
- * when there is nothing new — see [refreshNewsTopbarIcon] in [NewsLabel]),
- * mirroring the mobile "News & Updates" view. It lists two sections:
+ * Opened from the top-bar bell and from "Check for Updates…" in the app menu. The
+ * app's own version is on the left: the newest there is, with the buttons to
+ * download and install it, or the one that is running. The news is on the right.
+ * The design is Omnivern's.
  *
- *  - **New update** — shown only when an update is available: the new version's
- *    text, a Download button that opens the manifest's download URL in the user's
- *    default browser, and a close (×) button that animates the box away and
- *    dismisses the update ("seen, don't remind me") so it stays hidden until a
- *    newer version ships.
- *  - **News** — every unconfirmed news item as a card. Each card shows the
- *    item's title and plain-text body, an optional "Learn more" button (when the
- *    item has a [NewsItem.url]) that opens the link in the browser, and a close
- *    (×) button that animates the card away and dismisses the item so it never
- *    reappears.
+ * It is drawn again whenever [NewsUpdatesBackingViewModel] or [MacUpdater]
+ * changes, each half only when what it shows has. Closing it marks the news as
+ * seen.
  *
- * When nothing remains (no update and no news) the body shows a "You're all
- * caught up" placeholder rather than closing — the modal closes only via the
- * close button, backdrop, or Escape. A pinned footer carries a **Restore** button
- * that brings every dismissed news item and update back and, when the view-model
- * advertises it via
- * [se.soderbjorn.lunamux.client.newsupdates.NewsUpdatesBackingViewModel.State.checkNowAvailable],
- * a **Check now** button that triggers an immediate manifest check.
- *
- * Reuses the same modal overlay pattern as [showAboutDialog] (`.pane-modal-overlay`
- * + `.pane-modal`, dismiss on close button / backdrop / Escape).
+ * Reuses the modal overlay of [showAboutDialog] (`.pane-modal-overlay` +
+ * `.pane-modal`; closed by its cross, the backdrop, or Escape).
  *
  * @see startNewsUpdatesChecker
- * @see se.soderbjorn.lunamux.client.newsupdates.NewsUpdatesBackingViewModel.dismissNews
- * @see se.soderbjorn.lunamux.client.newsupdates.NewsUpdatesBackingViewModel.dismissUpdate
- * @see se.soderbjorn.lunamux.client.newsupdates.NewsUpdatesBackingViewModel.restoreAll
+ * @see UpdateBanner
  */
 package se.soderbjorn.lunamux
 
 import kotlinx.browser.document
-import kotlinx.coroutines.DelicateCoroutinesApi
-import kotlinx.coroutines.GlobalScope
-import kotlinx.coroutines.launch
+import kotlinx.browser.window
 import org.w3c.dom.HTMLElement
 import org.w3c.dom.events.Event
 import org.w3c.dom.events.KeyboardEvent
 import se.soderbjorn.lunamux.client.news.NewsItem
+import se.soderbjorn.lunamux.client.newsupdates.MacUpdate
 import se.soderbjorn.lunamux.client.newsupdates.NewsUpdatesBackingViewModel
 
-/**
- * Open the combined "News & Updates" modal for the given [state].
- *
- * Only one dialog can be visible at a time (guards against duplicates via
- * element ID). Dismissed by the close button, the overlay backdrop, or Escape.
- * Renders an optional "New update" section followed by a "News" section, an
- * empty-state placeholder when neither has content, and a Restore footer.
- *
- * @param viewModel the shared view-model; [NewsUpdatesBackingViewModel.dismissNews]
- *   / [NewsUpdatesBackingViewModel.dismissUpdate] are called when a card is
- *   dismissed (so the bell refreshes and the item stays gone after a reload), and
- *   [NewsUpdatesBackingViewModel.restoreAll] when Restore is tapped.
- * @param state the latest news/update state — supplies the update section's
- *   version text + download URL and the undismissed news items (newest first).
- */
-@OptIn(DelicateCoroutinesApi::class)
-fun showNewsDialog(viewModel: NewsUpdatesBackingViewModel, state: NewsUpdatesBackingViewModel.State) {
-    if (document.getElementById("news-dialog") != null) return
+/** The dialog. There is at most one. */
+internal object NewsDialog {
+    private var overlay: HTMLElement? = null
+    private var appHalf: HTMLElement? = null
+    private var newsHalf: HTMLElement? = null
 
-    val overlay = document.createElement("div") as HTMLElement
-    overlay.id = "news-dialog"
-    overlay.className = "pane-modal-overlay"
+    /** What each half shows now, to tell whether it has to be drawn again. */
+    private var appDrawn: String? = null
+    private var newsDrawn: String? = null
 
-    val card = document.createElement("div") as HTMLElement
-    card.className = "pane-modal news-dialog"
-    card.addEventListener("click", { ev: Event -> ev.stopPropagation() })
+    /** News that is on its way out: it slides away first. */
+    private val leaving = mutableSetOf<String>()
 
-    // Close button.
-    val closeBtn = document.createElement("button") as HTMLElement
-    closeBtn.className = "pane-modal-close"
-    (closeBtn.asDynamic()).type = "button"
-    closeBtn.innerHTML = "&times;"
-    closeBtn.addEventListener("click", { _: Event -> overlay.remove() })
-    card.appendChild(closeBtn)
+    /** Where the keyboard was before the dialog opened. */
+    private var focusBefore: HTMLElement? = null
 
-    // Title.
-    val title = document.createElement("h2") as HTMLElement
-    title.className = "pane-modal-title"
-    title.textContent = "News & Updates"
-    card.appendChild(title)
+    /** Whether it is on the screen. The line at the top is not, meanwhile. */
+    val isOpen: Boolean get() = overlay != null
 
-    // Scrollable body holding both sections; the title, close button, and footer
-    // stay pinned while this scrolls.
-    val list = document.createElement("div") as HTMLElement
-    list.className = "news-list"
+    private val onKey: (Event) -> Unit = { ev -> if ((ev as KeyboardEvent).key == "Escape") close() }
 
-    // ── New update section ── kept in its own container so the header and card
-    // can be removed together once the update is dismissed.
-    val updateUrl = state.infoUrl
-    if (state.updateAvailable && updateUrl != null) {
-        val updateSection = document.createElement("div") as HTMLElement
-        updateSection.className = "news-update-section"
-        updateSection.appendChild(sectionHeader("New update"))
-        updateSection.appendChild(buildUpdateCard(viewModel, list, updateSection, state.latestVersionName, updateUrl))
-        list.appendChild(updateSection)
+    /** Open it, unless it is open. Does nothing before [startNewsUpdatesChecker]. */
+    fun open() {
+        if (isOpen || newsUpdatesViewModel == null) return
+        focusBefore = document.activeElement as? HTMLElement
+        val over = element("div", "pane-modal-overlay")
+        over.id = "news-dialog"
+        val card = element("div", "pane-modal news-dialog")
+        card.setAttribute("role", "dialog")
+        card.setAttribute("aria-modal", "true")
+        card.setAttribute("aria-label", "News & Updates")
+        card.setAttribute("tabindex", "-1")
+
+        val head = element("div", "news-head")
+        head.appendChild(element("h2", "news-head-title", "News & Updates"))
+        head.appendChild(crossButton("Close") { close() })
+        card.appendChild(head)
+
+        val halves = element("div", "news-halves")
+        val app = element("div", "news-app")
+        app.setAttribute("role", "group")
+        app.setAttribute("aria-label", "Update")
+        val news = element("div", "news-list")
+        news.setAttribute("role", "region")
+        news.setAttribute("aria-label", "News")
+        news.setAttribute("tabindex", "0")
+        halves.appendChild(app)
+        halves.appendChild(news)
+        card.appendChild(halves)
+        over.appendChild(card)
+        over.addEventListener("click", { ev -> if (ev.target === over) close() })
+        document.addEventListener("keydown", onKey)
+
+        overlay = over
+        appHalf = app
+        newsHalf = news
+        appDrawn = null
+        newsDrawn = null
+        redrawNewsUpdates()
+        document.body?.appendChild(over)
+        card.focus()
     }
 
-    // ── News section ── kept in its own container so the header and cards can
-    // be removed together once the last card is dismissed.
-    if (state.newsItems.isNotEmpty()) {
-        val newsSection = document.createElement("div") as HTMLElement
-        newsSection.className = "news-section"
-        newsSection.appendChild(sectionHeader("News"))
-        for (item in state.newsItems) {
-            newsSection.appendChild(buildNewsCard(viewModel, list, newsSection, item))
+    /** Close it. What was in it has now been seen. */
+    fun close() {
+        val over = overlay ?: return
+        overlay = null
+        appHalf = null
+        newsHalf = null
+        document.removeEventListener("keydown", onKey)
+        over.remove()
+        newsUpdatesViewModel?.markSeen()
+        redrawNewsUpdates()
+        focusBefore?.focus()
+    }
+
+    /** Draw what has changed. Called by [redrawNewsUpdates]. */
+    fun redraw() {
+        val model = newsUpdatesViewModel ?: return
+        val state = model.stateFlow.value
+        val app = appHalf ?: return
+        val news = newsHalf ?: return
+
+        val update = MacUpdater.update
+        // All but how far the download has come: that is only moved.
+        val appKey = listOf(
+            state.name, state.under, state.available?.hashCode(), update.step, update.why, model.checkedText(state), state.restorable, UpdateBanner.isHushed,
+        ).joinToString("|")
+        if (appKey != appDrawn) {
+            appDrawn = appKey
+            redrawInside(app) { drawApp(app, model, state) }
+        } else {
+            state.available?.let { showProgress(app, it) }
         }
-        list.appendChild(newsSection)
+
+        val newsKey = "${state.newsItems.hashCode()} ${state.seen.hashCode()} ${leaving.hashCode()}"
+        if (newsKey != newsDrawn) {
+            newsDrawn = newsKey
+            redrawInside(news) { drawNews(news, model, state) }
+        }
     }
 
-    // Append the list before refreshing the empty state so the latter can reach
-    // the title (a sibling of the list) to toggle it.
-    card.appendChild(list)
-    // Show the placeholder when there is nothing to read.
-    refreshEmptyState(list)
+    /** Empties [half] and fills it with [draw], and gives the keyboard back to the button that had it. */
+    private fun redrawInside(half: HTMLElement, draw: () -> Unit) {
+        val held = (document.activeElement as? HTMLElement)?.takeIf { half.contains(it) && it !== half }
+        val name = held?.let { it.getAttribute("aria-label") ?: it.textContent }
+        val scrolled = half.scrollTop
+        half.innerHTML = ""
+        draw()
+        half.scrollTop = scrolled
+        if (name == null) return
+        val buttons = half.querySelectorAll("button")
+        val again = (0 until buttons.length).map { buttons.item(it) as HTMLElement }
+            .firstOrNull { (it.getAttribute("aria-label") ?: it.textContent) == name }
+        (again ?: half.closest(".news-dialog") as? HTMLElement)?.focus()
+    }
 
-    // Pinned footer holding both actions, pushed to opposite ends (see
-    // .news-dialog-footer, space-between): "Check now" on the far left, "Restore"
-    // on the far right. Check now is appended first so it sits at the leading edge.
-    val footer = document.createElement("div") as HTMLElement
-    footer.className = "news-dialog-footer"
+    /** The left half: the version there is, or the one that is running. */
+    private fun drawApp(half: HTMLElement, model: NewsUpdatesBackingViewModel, state: NewsUpdatesBackingViewModel.State) {
+        val update = MacUpdater.update
+        val version = state.available
+        val head = element("div", "news-app-head")
+        head.appendChild(element("img", "news-app-icon").also { it.setAttribute("src", "app-icon.png"); it.setAttribute("alt", "") })
+        val says = element("div", "news-app-says")
+        says.setAttribute("role", "status")
+        says.appendChild(element("div", "news-app-name", state.name))
+        says.appendChild(element("div", "news-app-under", version?.let(update::under) ?: state.under))
+        head.appendChild(says)
+        half.appendChild(head)
 
-    // "Check now" — an out-of-band manifest check. Whether it appears is the
-    // view-model's decision (State.checkNowAvailable, which is the single place the
-    // feature flag is read), not this UI's. This dialog is a snapshot rebuilt on
-    // demand rather than a reactive view, so — unlike the Compose/SwiftUI screens
-    // that bind to State.checkInProgress — it awaits checkNow() directly and
-    // re-opens from the fresh state to surface any newly-fetched items.
-    if (state.checkNowAvailable) {
-        val checkNowBtn = document.createElement("button") as HTMLElement
-        checkNowBtn.className = "news-check-now-btn"
-        (checkNowBtn.asDynamic()).type = "button"
-        checkNowBtn.textContent = if (state.checkInProgress) "Checking…" else "Check now"
-        (checkNowBtn.asDynamic()).disabled = state.checkInProgress
-        checkNowBtn.addEventListener("click", { _: Event ->
-            if ((checkNowBtn.asDynamic()).disabled == true) return@addEventListener
-            (checkNowBtn.asDynamic()).disabled = true
-            checkNowBtn.textContent = "Checking…"
-            GlobalScope.launch {
-                try {
-                    viewModel.checkNow()
-                } catch (_: Throwable) {
-                    // checkNow() already no-ops on a failed fetch; nothing to surface.
-                }
-                // Only re-render if this exact dialog is still open (the user may
-                // have closed it while the check was in flight).
-                if (document.getElementById("news-dialog") === overlay) {
-                    overlay.remove()
-                    showNewsDialog(viewModel, viewModel.stateFlow.value)
-                }
+        if (version != null) {
+            val buttons = element("div", "news-app-buttons")
+            if (update.step == MacUpdate.Step.DOWNLOADING) {
+                val progress = element("div", "news-app-progress")
+                progress.appendChild(progressBar(version))
+                progress.appendChild(crossButton("Cancel download") { MacUpdater.cancel() })
+                buttons.appendChild(progress)
+                version.notes?.let { url -> buttons.appendChild(actionButton("What's new") { openExternalUrl(url) }) }
+            } else {
+                updateButtons(version).forEach { buttons.appendChild(it) }
             }
-        })
-        footer.appendChild(checkNowBtn)
+            half.appendChild(buttons)
+        }
+
+        if (state.restorable || UpdateBanner.isHushed) {
+            half.appendChild(element("button", "news-restore", "Restore dismissed").also { button ->
+                button.addEventListener("click", {
+                    UpdateBanner.unhush()
+                    model.restoreAll()
+                    redrawNewsUpdates()
+                })
+            })
+        }
+        val foot = element("div", "news-app-foot")
+        foot.appendChild(element("span", "news-checked", model.checkedText(state)).also { it.setAttribute("role", "status") })
+        if (state.checkNowAvailable) {
+            val check = iconButton(ICON_CHECK, "Check now") {
+                UpdateBanner.unhush()
+                model.requestCheckNow()
+            }
+            if (state.checkInProgress) check.classList.add("turns")
+            foot.appendChild(check)
+        }
+        half.appendChild(foot)
     }
 
-    val restoreBtn = document.createElement("button") as HTMLElement
-    restoreBtn.className = "news-restore-btn"
-    (restoreBtn.asDynamic()).type = "button"
-    restoreBtn.textContent = "Restore dismissed"
-    restoreBtn.addEventListener("click", { _: Event ->
-        // restoreAll() re-applies the cached manifests synchronously, so reopening
-        // the dialog from the fresh state shows the restored items at once.
-        viewModel.restoreAll()
-        overlay.remove()
-        showNewsDialog(viewModel, viewModel.stateFlow.value)
-    })
-    footer.appendChild(restoreBtn)
-
-    card.appendChild(footer)
-
-    overlay.appendChild(card)
-
-    // Dismiss on backdrop click.
-    overlay.addEventListener("click", { ev: Event ->
-        if (ev.target === overlay) overlay.remove()
-    })
-
-    // Dismiss on Escape.
-    var escHandler: ((Event) -> Unit)? = null
-    escHandler = { ev: Event ->
-        if ((ev as KeyboardEvent).key == "Escape") {
-            overlay.remove()
-            escHandler?.let { document.removeEventListener("keydown", it) }
+    /** The right half. What the website says is text and nothing else: `textContent` never reads it as HTML. */
+    private fun drawNews(half: HTMLElement, model: NewsUpdatesBackingViewModel, state: NewsUpdatesBackingViewModel.State) {
+        if (state.newsItems.isEmpty()) half.appendChild(element("div", "news-none", "No news right now"))
+        for (item in state.newsItems) {
+            val row = element("div", "news-item" + if (item.id in leaving) " leaves" else "")
+            row.setAttribute("data-news-id", item.id)
+            if (item.id in leaving) row.setAttribute("inert", "")
+            val inside = element("div", "news-item-in")
+            inside.appendChild(crossButton("Dismiss", spoken = "Dismiss: ${item.title}") { leave(item) }.also { it.classList.add("news-dismiss") })
+            val date = model.dateText(item)
+            val fresh = state.isNew(item)
+            if (date != null || fresh) {
+                val line = element("div", "news-date")
+                if (date != null) line.appendChild(element("span", "", date))
+                if (fresh) line.appendChild(element("span", "news-fresh", "New"))
+                inside.appendChild(line)
+            }
+            inside.appendChild(element("h3", "news-title", item.title))
+            inside.appendChild(element("div", "news-body", item.body))
+            val url = item.url
+            if (!url.isNullOrBlank()) {
+                val more = element("button", "news-more", "Learn more")
+                more.setAttribute("aria-label", "Learn more: ${item.title}")
+                more.insertAdjacentHTML("beforeend", ICON_AWAY)
+                more.addEventListener("click", { openExternalUrl(url) })
+                inside.appendChild(more)
+            }
+            row.appendChild(inside)
+            half.appendChild(row)
         }
     }
-    document.addEventListener("keydown", escHandler)
 
-    document.body?.appendChild(overlay)
-}
-
-/**
- * Build a section heading ("New update" / "News") for the dialog body.
- *
- * Sized between the modal title and a card title so the two sections read as
- * distinct headlines, matching the mobile screen.
- *
- * @param text the heading label.
- * @return the assembled heading element.
- */
-private fun sectionHeader(text: String): HTMLElement {
-    val el = document.createElement("h3") as HTMLElement
-    el.className = "news-section-header"
-    el.textContent = text
-    return el
-}
-
-/**
- * Ensure the "You're all caught up" placeholder is present iff the body holds no
- * update card and no news card, and toggle the "News & Updates" title to match:
- * hidden while there is content (the section headers already label it), shown
- * only alongside the empty-state placeholder. Called after the dialog is built
- * and after every dismissal so the modal can stay open showing an empty state
- * (the bell is always clickable, so reaching an empty screen is expected).
- *
- * @param list the scrollable body element holding the sections; its parent is
- *   the dialog card, queried to reach the title sibling.
- */
-private fun refreshEmptyState(list: HTMLElement) {
-    val hasCards = list.querySelector(".news-update-card") != null ||
-        list.querySelector(".news-card") != null
-
-    // Hide the "News & Updates" title while there is content to read — the
-    // section headers ("New update" / "News") already label the cards, so the
-    // modal title is redundant there. It returns only for the empty state, where
-    // it gives the placeholder some context. The title is a sibling of the list.
-    val title = list.parentElement?.querySelector(".pane-modal-title") as? HTMLElement
-    title?.style?.display = if (hasCards) "none" else ""
-
-    val existing = list.querySelector(".news-empty")
-    if (hasCards) {
-        existing?.remove()
-    } else if (existing == null) {
-        val empty = document.createElement("div") as HTMLElement
-        empty.className = "news-empty"
-        empty.textContent = "You're all caught up"
-        list.appendChild(empty)
-    }
-}
-
-/**
- * Build the "New update" card: the available-version text, a Download button that
- * opens the manifest's download URL in the user's default browser, and a close
- * (×) button that animates the box away and dismisses the update.
- *
- * @param viewModel the shared view-model, for [NewsUpdatesBackingViewModel.dismissUpdate].
- * @param list the scrollable body, queried to refresh the empty state once gone.
- * @param section the update section container (header + card), removed on dismiss.
- * @param versionName the newer version's display name, or `null` to fall back to
- *   a generic "A new version is available." line.
- * @param url the download URL opened when Download is clicked.
- * @return the assembled update card element.
- */
-private fun buildUpdateCard(
-    viewModel: NewsUpdatesBackingViewModel,
-    list: HTMLElement,
-    section: HTMLElement,
-    versionName: String?,
-    url: String,
-): HTMLElement {
-    val cardEl = document.createElement("div") as HTMLElement
-    cardEl.className = "news-update-card"
-
-    // Close button → animate + dismiss the update.
-    val cardClose = document.createElement("button") as HTMLElement
-    cardClose.className = "news-update-close"
-    (cardClose.asDynamic()).type = "button"
-    cardClose.innerHTML = "&times;"
-    cardClose.addEventListener("click", { _: Event ->
-        dismissUpdateCard(viewModel, list, section, cardEl)
-    })
-    cardEl.appendChild(cardClose)
-
-    val text = document.createElement("div") as HTMLElement
-    text.className = "news-update-text"
-    text.textContent = versionName?.let { "Version $it is available." } ?: "A new version is available."
-    cardEl.appendChild(text)
-
-    val downloadBtn = document.createElement("button") as HTMLElement
-    downloadBtn.className = "news-update-download"
-    (downloadBtn.asDynamic()).type = "button"
-    downloadBtn.textContent = "Download"
-    downloadBtn.addEventListener("click", { _: Event -> openExternalUrl(url) })
-    cardEl.appendChild(downloadBtn)
-
-    return cardEl
-}
-
-/**
- * Build one news card: date, title, plain-text body, and a close (×) button
- * that animates the card away and dismisses the item.
- *
- * @param viewModel the shared view-model, for [NewsUpdatesBackingViewModel.dismissNews].
- * @param list the scrollable body, queried to refresh the empty state once gone.
- * @param section the news section container, queried to detect when no cards remain.
- * @param item the news item to render.
- * @return the assembled card element.
- */
-private fun buildNewsCard(
-    viewModel: NewsUpdatesBackingViewModel,
-    list: HTMLElement,
-    section: HTMLElement,
-    item: NewsItem,
-): HTMLElement {
-    val cardEl = document.createElement("div") as HTMLElement
-    cardEl.className = "news-card"
-    cardEl.setAttribute("data-news-id", item.id)
-
-    // Per-card close button → animate + confirm.
-    val cardClose = document.createElement("button") as HTMLElement
-    cardClose.className = "news-card-close"
-    (cardClose.asDynamic()).type = "button"
-    cardClose.innerHTML = "&times;"
-    cardClose.addEventListener("click", { _: Event ->
-        dismissCard(viewModel, list, section, cardEl, item.id)
-    })
-    cardEl.appendChild(cardClose)
-
-    // Undated (evergreen) items omit the date line entirely.
-    val date = item.date
-    if (date != null) {
-        val dateEl = document.createElement("span") as HTMLElement
-        dateEl.className = "news-card-date"
-        dateEl.textContent = date
-        cardEl.appendChild(dateEl)
+    /** It slides away and what is under it moves up, and then it is dismissed. */
+    private fun leave(item: NewsItem) {
+        val model = newsUpdatesViewModel ?: return
+        if (item.id in leaving) return
+        if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return model.dismissNews(item.id)
+        leaving += item.id
+        redraw()
+        window.setTimeout({ model.dismissNews(item.id) }, LEAVES_MS)
+        // Until it is out of the list, so that it is not seen again in between.
+        window.setTimeout({ leaving -= item.id; redraw() }, LEAVES_MS + 400)
     }
 
-    val titleEl = document.createElement("h3") as HTMLElement
-    titleEl.className = "news-card-title"
-    titleEl.textContent = item.title
-    cardEl.appendChild(titleEl)
+    /** As long as `news-leaves` in styles.css. */
+    private const val LEAVES_MS = 340
 
-    // Body: plain text, shown verbatim. `textContent` keeps any markup literal
-    // and is XSS-safe — the news manifest is third-party content fetched from
-    // GitHub, so it must never be injected as HTML.
-    val bodyEl = document.createElement("div") as HTMLElement
-    bodyEl.className = "news-card-body"
-    bodyEl.textContent = item.body
-    cardEl.appendChild(bodyEl)
-
-    // Optional link: a button that opens the item's URL in the default browser
-    // (via the Electron bridge) instead of navigating the renderer window.
-    val url = item.url
-    if (!url.isNullOrBlank()) {
-        val linkBtn = document.createElement("button") as HTMLElement
-        linkBtn.className = "news-card-link"
-        (linkBtn.asDynamic()).type = "button"
-        linkBtn.textContent = "Learn more"
-        linkBtn.addEventListener("click", { _: Event -> openExternalUrl(url) })
-        cardEl.appendChild(linkBtn)
-    }
-
-    return cardEl
-}
-
-/**
- * Animate a news card away, then confirm the item and tidy up.
- *
- * Adds `.news-card-dismissing` (which triggers the CSS collapse transition); on
- * `transitionend` it removes the card, calls [NewsUpdatesBackingViewModel.dismissNews]
- * (which persists the id and refreshes the bell via the StateFlow), and — once no
- * news cards remain — removes the whole News section and refreshes the empty
- * state. The modal stays open so the Restore footer is always reachable. Guards
- * so the work runs exactly once even though several properties transition.
- *
- * @param viewModel the shared view-model, for [NewsUpdatesBackingViewModel.dismissNews].
- * @param list the scrollable body, queried to refresh the empty state.
- * @param section the news section container, removed when its last card goes.
- * @param cardEl the card element being dismissed.
- * @param id the [NewsItem.id] to dismiss.
- */
-private fun dismissCard(
-    viewModel: NewsUpdatesBackingViewModel,
-    list: HTMLElement,
-    section: HTMLElement,
-    cardEl: HTMLElement,
-    id: String,
-) {
-    if (cardEl.classList.contains("news-card-dismissing")) return
-    cardEl.classList.add("news-card-dismissing")
-    var done = false
-    var handler: ((Event) -> Unit)? = null
-    handler = handler@{ ev: Event ->
-        if (ev.target !== cardEl || done) return@handler
-        done = true
-        handler?.let { cardEl.removeEventListener("transitionend", it) }
-        cardEl.remove()
-        viewModel.dismissNews(id)
-        if (section.querySelector(".news-card") == null) section.remove()
-        refreshEmptyState(list)
-    }
-    cardEl.addEventListener("transitionend", handler)
-}
-
-/**
- * Animate the update box away, then dismiss the update and tidy up.
- *
- * Mirrors [dismissCard]: adds `.news-card-dismissing` to run the CSS collapse,
- * and on `transitionend` removes the update card, calls
- * [NewsUpdatesBackingViewModel.dismissUpdate] (which persists the dismissed
- * version and refreshes the bell), removes the update section, and refreshes the
- * empty state. The modal stays open. Guards so the work runs exactly once.
- *
- * @param viewModel the shared view-model, for [NewsUpdatesBackingViewModel.dismissUpdate].
- * @param list the scrollable body, queried to refresh the empty state.
- * @param section the update section container (header + card), removed on dismiss.
- * @param cardEl the update card element being dismissed.
- */
-private fun dismissUpdateCard(
-    viewModel: NewsUpdatesBackingViewModel,
-    list: HTMLElement,
-    section: HTMLElement,
-    cardEl: HTMLElement,
-) {
-    if (cardEl.classList.contains("news-card-dismissing")) return
-    cardEl.classList.add("news-card-dismissing")
-    var done = false
-    var handler: ((Event) -> Unit)? = null
-    handler = handler@{ ev: Event ->
-        if (ev.target !== cardEl || done) return@handler
-        done = true
-        handler?.let { cardEl.removeEventListener("transitionend", it) }
-        cardEl.remove()
-        viewModel.dismissUpdate()
-        section.remove()
-        refreshEmptyState(list)
-    }
-    cardEl.addEventListener("transitionend", handler)
+    private const val ICON_CHECK =
+        """<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 6.3"/><path d="M20 4v7h-7"/></svg>"""
+    private const val ICON_AWAY =
+        """<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17L17 7M9 7h8v8"/></svg>"""
 }

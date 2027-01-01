@@ -1,14 +1,22 @@
 # License
 
-This module contains source code from [Terminal Emulator for Android](https://github.com/jackpal/Android-Terminal-Emulator) by Jack Palevich, as distributed by the [Termux](https://github.com/termux/termux-app) project.
+This module contains source code from [Terminal Emulator for Android](https://github.com/jackpal/Android-Terminal-Emulator), as distributed by the [Termux](https://github.com/termux/termux-app) project. It is a changed copy.
 
 The code is licensed under the **Apache License, Version 2.0**.
 
 ## Attribution
 
-- **Original author:** Jack Palevich — [Terminal Emulator for Android](https://github.com/jackpal/Android-Terminal-Emulator)
-- **Modifications by Termux project:** Minor inline changes (noted in `WcWidth.java` and `JNI.java`)
-- **Modifications by Termtastic:** None — this is an unmodified copy of the Termux version
+- **Original:** [Terminal Emulator for Android](https://github.com/jackpal/Android-Terminal-Emulator), by Jack Palevich. From its NOTICE file: *Copyright (c) 2005-2008, The Android Open Source Project*
+- **Changed by the Termux project**
+- **Changed for Lunamux.** The files below, each of which says so at its top. What is not listed is as Termux has it (compared with v0.118.3 and the versions around it).
+
+| File | What was changed |
+| --- | --- |
+| `JNI.java` | Loads no native library. |
+| `TerminalSession.java` | Is no longer final. |
+| `TerminalSessionClient.java` | Extends TerminalSessionClientBase, which has the calls that need no Android; copying and pasting are two calls. |
+
+The Android manifest is shortened, and the native code is left out.
 
 ## Apache License, Version 2.0
 

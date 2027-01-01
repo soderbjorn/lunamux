@@ -1,3 +1,8 @@
+/*
+ * Changed for Lunamux from the version in Termux: rows can be missing, rows that leave the screen are
+ * reported, history can be kept outside the buffer and put back, and resizing keeps styled spaces and the
+ * cursor's row. See LICENSE.md in this module.
+ */
 package com.termux.terminal;
 
 import java.util.Arrays;

@@ -1,3 +1,8 @@
+/*
+ * Changed for Lunamux from the version in Termux: runs without Android, can be without scrollback, reflows the
+ * main buffer behind a full-screen program, and tells its state to whoever redraws it elsewhere. See
+ * LICENSE.md in this module.
+ */
 package com.termux.terminal;
 
 import java.nio.charset.StandardCharsets;

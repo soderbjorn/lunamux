@@ -22,7 +22,8 @@ set -euo pipefail
 
 ROOT="${1:?usage: sign-macho-tree.sh <directory> [entitlements.plist]}"
 ENTITLEMENTS="${2:-}"
-IDENTITY="${SIGN_IDENTITY:-Developer ID Application: Robert Söderbjörn (CCJP95ZXG4)}"
+# The certificate, as SIGN_IDENTITY.
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/mac-signing.sh"
 
 ent_args=()
 if [[ -n "$ENTITLEMENTS" ]]; then
@@ -33,7 +34,7 @@ count=0
 while IFS= read -r f; do
     if file "$f" | grep -q 'Mach-O'; then
         codesign --force --options runtime --timestamp \
-            "${ent_args[@]}" --sign "$IDENTITY" "$f"
+            "${ent_args[@]}" --sign "$SIGN_IDENTITY" "$f"
         count=$((count + 1))
     fi
 done < <(find "$ROOT" -type f)

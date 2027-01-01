@@ -1,3 +1,7 @@
+/*
+ * Changed for Lunamux from the version in Termux: takes a TerminalSessionClientBase, and writes to System.err
+ * when there is no client. See LICENSE.md in this module.
+ */
 package com.termux.terminal;
 
 import java.io.IOException;

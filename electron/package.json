@@ -1,6 +1,6 @@
 {
   "name": "lunamux-electron",
-  "version": "1.10.0",
+  "version": "1.11.0",
   "description": "Electron desktop wrapper for the Lunamux web app",
   "author": "Robert Söderbjörn",
   "main": "main.js",
@@ -20,6 +20,7 @@
     "files": [
       "main.js",
       "preload.js",
+      "updates.js",
       "package.json",
       "resources/main/**/*"
     ],
@@ -40,13 +41,16 @@
     "mac": {
       "target": "dmg",
       "category": "public.app-category.developer-tools",
-      "bundleVersion": "15",
-      "bundleShortVersion": "1.10.0",
+      "bundleVersion": "16",
+      "bundleShortVersion": "1.11.0",
       "identity": "Robert Söderbjörn (CCJP95ZXG4)",
       "hardenedRuntime": true,
       "gatekeeperAssess": false,
       "entitlements": "entitlements.mac.plist",
       "entitlementsInherit": "entitlements.mac.plist",
+      "extendInfo": {
+        "NSLocalNetworkUsageDescription": "Lunamux needs this so commands you run in its terminals, such as ssh, can reach devices on your local network."
+      },
       "notarize": {
         "teamId": "CCJP95ZXG4"
       }

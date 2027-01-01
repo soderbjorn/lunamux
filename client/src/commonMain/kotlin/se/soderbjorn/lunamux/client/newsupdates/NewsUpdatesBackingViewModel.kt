@@ -9,24 +9,21 @@
  * update manifest and the `news.json` manifest from the main website, comparing the
  * running build against the published one, filtering news to the active and
  * not-yet-dismissed items, and exposing the merged result as a single immutable
- * [State] over a [StateFlow]. Platform UIs only render that state, open
- * [State.infoUrl] for the download, call [dismissNews] when the user swipes a
- * news card away, [dismissUpdate] when they close/swipe the "New update" box, and
- * [restoreAll] when they tap "Restore" to bring every dismissed item back.
+ * [State] over a [StateFlow]. Platform UIs only render that state, with the words
+ * from [State.name], [State.under], [checkedText] and [dateText]. They call
+ * [dismissNews] when the user dismisses a news item, [dismissUpdate] for the line
+ * at the top of the Mac app, [markSeen] when the screen is closed, and
+ * [restoreAll] when they tap "Restore dismissed".
  *
- * This replaces the previous separate `UpdateCheckViewModel` and
- * `NewsCheckViewModel`: a single icon ([State.hasContent]) now reflects "there
- * is news or an update", and a single check loop covers both.
+ * The screen is the one from Omnivern: the app's own version, and beside or
+ * under it the news. On the Mac it also installs the version: see [MacUpdate].
  *
  * Persistence is via the shared [LocalRepository] (the single `local_state.json`
- * blob), holding the dismissed-news-id set, the dismissed-update version code, and
- * the last-check timestamp among the app's other local state. The state is
- * hydrated asynchronously on [start] and persisted fire-and-forget on
- * [dismissNews] / [dismissUpdate] / [restoreAll]. A failed network check is a
- * silent no-op: state and the stored timestamp are left untouched.
- *
- * The most recently fetched manifests are cached in-memory so [restoreAll] can
- * re-apply them synchronously (and offline) without a fresh network round-trip.
+ * blob), holding what was dismissed and seen, the last-check timestamp and the two
+ * files as they were last read, among the app's other local state. [State] is
+ * always derived from it, so an update still shows after a restart that needs no
+ * new check, and [restoreAll] needs no network. A failed check changes nothing,
+ * and is told only to somebody who asked for it.
  *
  * Debug logging follows the project `println("Tag: …")` convention so the check
  * cadence and outcome are visible in Logcat (Android), Xcode/Console (iOS), and
@@ -50,9 +47,16 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toLocalDateTime
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
 import se.soderbjorn.lunamux.client.CHECK_ON_EVERY_STARTUP
 import se.soderbjorn.lunamux.client.SAMPLE_NEWS_MANIFEST
@@ -61,6 +65,8 @@ import se.soderbjorn.lunamux.client.USE_SAMPLE_DATA
 import se.soderbjorn.lunamux.client.news.NewsItem
 import se.soderbjorn.lunamux.client.news.NewsManifest
 import se.soderbjorn.lunamux.client.storage.LocalRepository
+import se.soderbjorn.lunamux.client.storage.LocalState
+import se.soderbjorn.lunamux.client.update.PlatformVersionInfo
 import se.soderbjorn.lunamux.client.update.VersionManifest
 import se.soderbjorn.lunamux.client.update.createPlainHttpClient
 
@@ -79,6 +85,9 @@ const val DEFAULT_NEWS_URL: String =
  * of subsequent checks while the app stays running.
  */
 const val CHECK_INTERVAL_MILLIS: Long = 24L * 60L * 60L * 1000L
+
+/** How often the running app looks at the clock to see whether a check is due. */
+private const val DUE_POLL_MILLIS: Long = 60L * 60L * 1000L
 
 /**
  * Construct a [NewsUpdatesBackingViewModel] with the production defaults for its
@@ -121,8 +130,8 @@ fun createNewsUpdatesBackingViewModel(
  *   entry is consulted.
  * @param currentVersionCode the running build's monotonic version code, the
  *   comparison baseline against the manifest's `latestVersionCode`.
- * @param currentVersionName the running build's human-readable version, logged
- *   for context (not used in the comparison).
+ * @param currentVersionName the running build's human-readable version, shown
+ *   when there is nothing newer (not used in the comparison).
  * @param scope coroutine scope the check loop runs in; defaults to a background
  *   [SupervisorJob] scope so a failed check never tears down siblings.
  * @param manifestUrl the version manifest URL; overridable for testing.
@@ -131,6 +140,11 @@ fun createNewsUpdatesBackingViewModel(
  *   to a fresh [createPlainHttpClient].
  * @param checkIntervalMillis the re-check interval; defaults to
  *   [CHECK_INTERVAL_MILLIS] and is overridable for testing.
+ * @param siteFile reads `versions.json` or `news.json` some other way than with
+ *   [httpClient], returning `null` when it could not be had. The Mac app's
+ *   window passes one that has the Electron main process fetch it.
+ * @param now the clock, in epoch milliseconds; overridable for testing.
+ * @param timeZone the person's time zone; overridable for testing.
  */
 class NewsUpdatesBackingViewModel(
     private val repository: LocalRepository,
@@ -142,8 +156,11 @@ class NewsUpdatesBackingViewModel(
     private val newsUrl: String = DEFAULT_NEWS_URL,
     private val httpClient: HttpClient = createPlainHttpClient(),
     private val checkIntervalMillis: Long = CHECK_INTERVAL_MILLIS,
+    private val siteFile: (suspend (String) -> String?)? = null,
+    private val now: () -> Long = { Clock.System.now().toEpochMilliseconds() },
+    private val timeZone: () -> TimeZone = { TimeZone.currentSystemDefault() },
 ) {
-    private val _stateFlow = MutableStateFlow(State())
+    private val _stateFlow = MutableStateFlow(State(runningVersionName = currentVersionName))
 
     /** The current news/update state, observed by every platform UI. */
     val stateFlow: StateFlow<State> = _stateFlow.asStateFlow()
@@ -152,6 +169,7 @@ class NewsUpdatesBackingViewModel(
     // news.json carry `//` and `/* */` comments (e.g. to temporarily "comment
     // out" an item) and tolerate a trailing comma without failing the whole
     // parse. ignoreUnknownKeys keeps forward-compatibility with future fields.
+    @OptIn(ExperimentalSerializationApi::class)
     private val json = Json {
         ignoreUnknownKeys = true
         allowComments = true
@@ -160,30 +178,8 @@ class NewsUpdatesBackingViewModel(
 
     private var started = false
 
-    /** In-memory mirror of the persisted dismissed-news-id set. */
-    private var dismissedNewsIds: Set<String> = emptySet()
-
-    /**
-     * In-memory mirror of the persisted dismissed-update version code (the
-     * `latestVersionCode` the user has dismissed), or `null` if none.
-     */
-    private var dismissedUpdateVersionCode: Long? = null
-
-    /**
-     * The `latestVersionCode` of the update currently advertised by the manifest
-     * for this platform, or `null` if none/unknown. Recorded by
-     * [applyVersionManifest] so [dismissUpdate] knows which version to persist as
-     * dismissed even after the box has been hidden.
-     */
-    private var latestUpdateVersionCode: Long? = null
-
-    /**
-     * The most recently fetched manifests, cached so [restoreAll] can re-apply the
-     * un-dismissed view synchronously (and offline) instead of re-fetching. `null`
-     * until the first successful fetch of each.
-     */
-    private var lastVersionManifest: VersionManifest? = null
-    private var lastNewsManifest: NewsManifest? = null
+    /** At most one check at a time: a tap may meet the daily one. */
+    private val oneCheck = Mutex()
 
     /**
      * Immutable snapshot of the merged news/update feature, rendered by each
@@ -197,35 +193,64 @@ class NewsUpdatesBackingViewModel(
      *   `null` when no update is available.
      * @property newsItems the active, not-yet-dismissed news items in manifest
      *   order, listed in the "News" section.
-     * @property unreadNewsCount convenience count, always equal to
-     *   `newsItems.size`.
      * @property lastCheckEpochMillis epoch-millis time of the last completed
-     *   check, or `null` if none has completed this run.
+     *   check, or `null` if none ever has.
      * @property checkInProgress true while a check is running (see [checkNow]);
      *   drives the "Check now" button's disabled / "Checking…" state on every
      *   platform. Reactive, so all three UIs reflect it identically.
+     * @property available the newer build, also when the user has dismissed it:
+     *   the screen goes on offering it, and only the bell and the Mac's line at
+     *   the top are quiet about it.
+     * @property runningVersionName the version of this app.
+     * @property restorable whether something was dismissed that is still published.
+     * @property seen what was there when the screen was closed last: see [markSeen].
+     * @property failed whether the last check the user asked for got no answer.
+     * @property known whether the website has ever said which build is the newest.
      */
     data class State(
         val updateAvailable: Boolean = false,
         val latestVersionName: String? = null,
         val infoUrl: String? = null,
         val newsItems: List<NewsItem> = emptyList(),
-        val unreadNewsCount: Int = 0,
         val lastCheckEpochMillis: Long? = null,
         val checkInProgress: Boolean = false,
+        val available: PlatformVersionInfo? = null,
+        val runningVersionName: String = "",
+        val restorable: Boolean = false,
+        val seen: Set<String> = emptySet(),
+        val failed: Boolean = false,
+        val known: Boolean = false,
     ) {
         /**
-         * Whether the toolbar icon should show: there is either news to read or
-         * an update to install.
+         * Whether the bell is lit: there is an update that was not dismissed, or
+         * news that nobody has looked at.
          */
-        val hasContent: Boolean get() = updateAvailable || newsItems.isNotEmpty()
+        val hasContent: Boolean get() = updateAvailable || newsItems.any { isNew(it) }
 
         /**
-         * Whether the toolbar icon should pulse: there is actual news to read.
-         * A version update on its own shows the icon (via [hasContent]) but does
-         * not pulse it, so the pulsing reads specifically as "there is news".
+         * Whether the bell pulses: something of that is new since the screen was
+         * closed last. The Mac's bell pulses for as long as it is lit.
          */
-        val hasNews: Boolean get() = newsItems.isNotEmpty()
+        val hasNews: Boolean
+            get() = newsItems.any { isNew(it) } || updateAvailable && available?.let { updateKey(it.latestVersionCode) } !in seen
+
+        /** The headline: the newest version there is, or this one. */
+        val name: String get() = "Lunamux ${available?.latestVersionName ?: runningVersionName}"
+
+        /** The line under [name]. While the Mac downloads: [MacUpdate.under]. */
+        val under: String
+            get() = when {
+                available != null -> "New version"
+                failed || !known -> "This is the version you have"
+                else -> "You have the newest version"
+            }
+
+        /**
+         * @param item one of [newsItems]
+         * @return whether it carries the "New" mark: it was not there when the
+         *   screen was closed last
+         */
+        fun isNew(item: NewsItem): Boolean = item.id !in seen
 
         /**
          * Whether the "News & Updates" screen should render the "Check now"
@@ -237,15 +262,13 @@ class NewsUpdatesBackingViewModel(
     }
 
     /**
-     * Start the news/update check loop. Idempotent — repeated calls after the
-     * first are ignored, so platforms can safely call it on every screen
-     * appearance without spawning duplicate loops.
+     * Show what was read last, and check at most once per [checkIntervalMillis]
+     * (daily), across launches, for as long as the app runs. Idempotent: repeated
+     * calls after the first are ignored, so platforms can safely call it on every
+     * screen appearance.
      *
-     * Hydrates the persisted state, then checks at most once per
-     * [checkIntervalMillis] (daily) across launches: it checks immediately only
-     * on a first run (no stored timestamp) or once a full interval has elapsed;
-     * otherwise it defers the first check by the remaining interval. After that
-     * it re-checks every [checkIntervalMillis] for as long as the app runs.
+     * It goes by the clock and not by one long wait, which stands still while a
+     * computer or a phone sleeps.
      *
      * Called once by each platform's app bootstrap.
      */
@@ -253,277 +276,228 @@ class NewsUpdatesBackingViewModel(
         if (started) return
         started = true
         scope.launch {
-            val persisted = repository.ensureLoaded()
-            dismissedNewsIds = persisted.dismissedNewsIds
-            dismissedUpdateVersionCode = persisted.dismissedUpdateVersionCode
-            val lastCheck = persisted.lastCheckEpochMillis
-            _stateFlow.value = _stateFlow.value.copy(lastCheckEpochMillis = lastCheck)
-            // Gate the first check on the persisted last-check time so a relaunch
-            // within the interval does not re-check. CHECK_ON_EVERY_STARTUP forces
-            // an immediate first check on every launch (debug only).
-            val initialDelay = if (CHECK_ON_EVERY_STARTUP) 0L else initialDelayMillis(lastCheck)
-            println(
-                "NewsUpdates: starting for platform=$platformId; previous check " +
-                    "${isoOrNever(lastCheck)}; first check " +
-                    "${if (initialDelay == 0L) "now" else "in ${initialDelay}ms"}, " +
-                    "then every ${checkIntervalMillis}ms",
-            )
-            if (initialDelay > 0L) {
-                println("NewsUpdates: deferring first check by ${initialDelay}ms")
-                delay(initialDelay)
-            }
+            if (CHECK_ON_EVERY_STARTUP) checkNow()
             while (true) {
-                checkNow()
-                delay(checkIntervalMillis)
+                checkIfDue()
+                delay(DUE_POLL_MILLIS)
             }
         }
     }
 
     /**
-     * Perform a single check: fetch both manifests, compare this platform's
-     * update entry against the running build, filter news to the active and
-     * not-yet-dismissed items, and emit the merged result. Never throws — and a
-     * total failure (both fetches fail) is a silent no-op: the state and stored
-     * timestamp are left untouched.
-     *
-     * While it runs [State.checkInProgress] is `true` so every platform's "Check
-     * now" button reflects a "Checking…" / disabled state off the same flag; a
-     * check requested while one is already in flight is ignored rather than
-     * stacking duplicate fetches.
-     *
-     * Exposed (not private) so the periodic loop in [start] can call it on each
-     * tick and a test can await it directly. Platform UIs should instead call the
-     * synchronous [requestCheckNow], which launches this on the view-model's own
-     * scope.
+     * Show what was read last, and check when that was an interval ago or more.
+     * Called hourly by [start]; exposed so that a test can await it.
      */
     @Throws(CancellationException::class, Exception::class)
-    suspend fun checkNow() {
-        // Ignore overlapping checks (a manual tap during the periodic check, or
-        // vice versa): at most one runs at a time.
-        if (_stateFlow.value.checkInProgress) return
-        _stateFlow.value = _stateFlow.value.copy(checkInProgress = true)
-        try {
-            println(
-                "NewsUpdates: checking $manifestUrl + $newsUrl for platform=$platformId " +
-                    "code=$currentVersionCode name=$currentVersionName",
-            )
-            val versions = fetchVersionManifest()
-            val news = fetchNewsManifest()
-            if (versions == null && news == null) {
-                // Silent no-op on total failure: no state change, no timestamp advance.
-                println("NewsUpdates: both checks failed — leaving state unchanged")
-                return
-            }
-            val now = Clock.System.now().toEpochMilliseconds()
-            repository.setLastCheckEpochMillis(now)
-            _stateFlow.value = _stateFlow.value.copy(lastCheckEpochMillis = now)
+    suspend fun checkIfDue() {
+        val kept = repository.ensureLoaded()
+        show(kept)
+        val last = kept.lastCheckEpochMillis
+        // A clock that was put back would otherwise stop it for good. A version from
+        // before the files were kept has a time but nothing to show.
+        val due = last == null || kept.versionsJson == null || now() - last !in 0 until checkIntervalMillis
+        if (due) checkNow()
+    }
 
-            // Cache the freshly-fetched manifests so restoreAll() can re-apply the
-            // un-dismissed view without a network round-trip.
-            if (versions != null) {
-                lastVersionManifest = versions
-                applyVersionManifest(versions)
+    /**
+     * Read both files once and show what they say. Never throws. When neither
+     * could be read, nothing changes and the next hourly look tries again.
+     *
+     * [State.checkInProgress] is `true` meanwhile. A check requested while one is
+     * already in flight is ignored.
+     *
+     * Platform UIs should call [requestCheckNow] instead.
+     *
+     * @param asked whether the user asked for it, and so is told when it failed.
+     */
+    @Throws(CancellationException::class, Exception::class)
+    suspend fun checkNow(asked: Boolean = false) {
+        if (!oneCheck.tryLock()) return
+        try {
+            _stateFlow.update { it.copy(checkInProgress = true, failed = false) }
+            val versions = readFile(VERSIONS_FILE, manifestUrl)?.takeIf { parseVersions(it) != null }
+            val news = readFile(NEWS_FILE, newsUrl)?.takeIf { parseNews(it) != null }
+            val got = versions != null || news != null
+            println("NewsUpdates: checked for platform=$platformId; versions=${versions != null} news=${news != null}")
+            if (got) {
+                change {
+                    it.copy(
+                        lastCheckEpochMillis = now(),
+                        versionsJson = versions ?: it.versionsJson,
+                        newsJson = news ?: it.newsJson,
+                    )
+                }
             }
-            if (news != null) {
-                lastNewsManifest = news
-                applyNewsManifest(news)
-            }
+            _stateFlow.update { it.copy(failed = asked && !got) }
         } finally {
-            _stateFlow.value = _stateFlow.value.copy(checkInProgress = false)
+            _stateFlow.update { it.copy(checkInProgress = false) }
+            oneCheck.unlock()
         }
     }
 
     /**
-     * Trigger an out-of-band [checkNow] as a fire-and-forget action on the
-     * view-model's own [scope], so platforms need no coroutine plumbing of their
-     * own — the "Check now" button calls this synchronously and simply binds its
-     * enabled/label state to [State.checkInProgress].
+     * Check now, as a fire-and-forget action on the view-model's own [scope].
+     * Somebody who asks is told, also of a version they had dismissed.
      *
-     * Re-entrancy and the "Checking…" state are handled inside [checkNow]; calling
-     * this while a check is already running is a no-op.
-     *
-     * Called by each platform's "News & Updates" screen when the user taps
-     * "Check now" (gated on [State.checkNowAvailable]).
+     * Called by each platform's "News & Updates" screen when the user presses
+     * "Check now", and by the Mac's "Check for Updates…" menu item.
      */
     fun requestCheckNow() {
-        scope.launch { checkNow() }
+        scope.launch {
+            change { it.copy(dismissedUpdateVersionCode = null) }
+            checkNow(asked = true)
+        }
     }
 
     /**
-     * Mark a news item dismissed: add its id to the persisted set, drop it from
-     * [State.newsItems] so the list and the icon refresh immediately, and persist
-     * the updated state fire-and-forget so it stays gone after a relaunch.
+     * Dismiss a news item for good, on this device.
      *
-     * Called by each platform's "News & Updates" screen when the user swipes a
-     * card away.
+     * Called by each platform's "News & Updates" screen.
      *
      * @param id the [NewsItem.id] to dismiss.
      */
     fun dismissNews(id: String) {
-        if (id in dismissedNewsIds) return
-        dismissedNewsIds = dismissedNewsIds + id
-        val remaining = _stateFlow.value.newsItems.filterNot { it.id == id }
-        _stateFlow.value = _stateFlow.value.copy(newsItems = remaining, unreadNewsCount = remaining.size)
-        scope.launch { repository.addDismissedNewsId(id) }
+        scope.launch { change { it.copy(dismissedNewsIds = it.dismissedNewsIds + id) } }
     }
 
     /**
-     * Dismiss the currently-advertised update ("seen, don't remind me"): record
-     * its [latestUpdateVersionCode] as dismissed, hide the "New update" box from
-     * [State] so the screen and the toolbar bell refresh immediately, and persist
-     * the dismissal fire-and-forget so it stays hidden after a relaunch. A newer
-     * release (a higher version code) is shown again because the comparison in
-     * [applyVersionManifest] only suppresses the exact dismissed code.
+     * Stop calling attention to the update there is. The screen goes on offering
+     * it; a still newer version calls again.
      *
-     * No-op when there is no advertised update, or it is already dismissed.
-     *
-     * Called by each platform's "News & Updates" screen when the user closes
-     * (desktop) or swipes away (mobile) the update box.
+     * Called by the cross on the line at the top of the Mac app.
      */
     fun dismissUpdate() {
-        val code = latestUpdateVersionCode ?: return
-        if (code == dismissedUpdateVersionCode) return
-        dismissedUpdateVersionCode = code
-        _stateFlow.value = _stateFlow.value.copy(
-            updateAvailable = false,
-            latestVersionName = null,
-            infoUrl = null,
-        )
-        scope.launch { repository.setDismissedUpdateVersionCode(code) }
+        val code = _stateFlow.value.available?.latestVersionCode ?: return
+        scope.launch { change { it.copy(dismissedUpdateVersionCode = code) } }
     }
 
     /**
-     * Restore everything the user has dismissed — all news items and any dismissed
-     * update — so they reappear. Clears the in-memory dismissal state, persists the
-     * cleared state fire-and-forget, and re-applies the cached manifests
-     * synchronously so [State] (and the screen that reads `stateFlow.value`)
-     * refreshes at once, offline. If no manifest has been fetched yet, falls back
-     * to a fresh [checkNow].
+     * Remember that all there is now has been looked at. What is gone from the
+     * website is forgotten.
      *
-     * Called by each platform's "News & Updates" screen when the user taps
-     * "Restore".
+     * Called by each platform's "News & Updates" screen as it closes.
+     */
+    fun markSeen() {
+        scope.launch {
+            change { kept ->
+                val news = kept.newsJson?.let(::parseNews)?.items.orEmpty().filter { it.active }.map { it.id }
+                val update = kept.versionsJson?.let(::newerBuild)?.let { updateKey(it.latestVersionCode) }
+                kept.copy(seenNews = (news + listOfNotNull(update)).toSet())
+            }
+        }
+    }
+
+    /**
+     * Show again everything the user has dismissed: news items, and an update.
+     *
+     * Called by each platform's "News & Updates" screen, from "Restore dismissed".
      */
     fun restoreAll() {
-        dismissedNewsIds = emptySet()
-        dismissedUpdateVersionCode = null
-        scope.launch { repository.clearDismissed() }
-        val versions = lastVersionManifest
-        val news = lastNewsManifest
-        if (versions == null && news == null) {
-            scope.launch { checkNow() }
-            return
-        }
-        versions?.let { applyVersionManifest(it) }
-        news?.let { applyNewsManifest(it) }
+        scope.launch { change { it.copy(dismissedNewsIds = emptySet(), dismissedUpdateVersionCode = null) } }
     }
 
-    /** Apply a fetched version manifest to the emitted [State]. */
-    private fun applyVersionManifest(manifest: VersionManifest) {
-        if (manifest.schemaVersion > VersionManifest.SUPPORTED_SCHEMA_VERSION) {
-            println("NewsUpdates: version schemaVersion=${manifest.schemaVersion} unsupported; no update")
-            latestUpdateVersionCode = null
-            _stateFlow.value = _stateFlow.value.copy(updateAvailable = false, latestVersionName = null, infoUrl = null)
-            return
-        }
-        val info = manifest.platforms[platformId]
-        if (info == null) {
-            println("NewsUpdates: no version entry for platform=$platformId; no update")
-            latestUpdateVersionCode = null
-            _stateFlow.value = _stateFlow.value.copy(updateAvailable = false, latestVersionName = null, infoUrl = null)
-            return
-        }
-        // Remember the advertised code so dismissUpdate() can record it, even once
-        // the box is hidden.
-        latestUpdateVersionCode = info.latestVersionCode
-        // A newer build than the running one — unless the user has dismissed this
-        // exact version (a future, higher code re-shows it).
-        val updateAvailable = info.latestVersionCode > currentVersionCode &&
-            info.latestVersionCode != dismissedUpdateVersionCode
-        println(
-            "NewsUpdates: update latest code=${info.latestVersionCode} " +
-                "name=${info.latestVersionName} dismissed=$dismissedUpdateVersionCode " +
-                "updateAvailable=$updateAvailable",
-        )
-        _stateFlow.value = _stateFlow.value.copy(
-            updateAvailable = updateAvailable,
-            latestVersionName = if (updateAvailable) info.latestVersionName else null,
-            infoUrl = if (updateAvailable) info.url else null,
-        )
-    }
+    // ── Words ────────────────────────────────────────────────────────
 
-    /** Apply a fetched news manifest to the emitted [State]. */
-    private fun applyNewsManifest(manifest: NewsManifest) {
-        if (manifest.schemaVersion > NewsManifest.SUPPORTED_SCHEMA_VERSION) {
-            println("NewsUpdates: news schemaVersion=${manifest.schemaVersion} unsupported; treating as no news")
-            _stateFlow.value = _stateFlow.value.copy(newsItems = emptyList(), unreadNewsCount = 0)
-            return
-        }
-        val eligible = manifest.items.filter { it.active && it.id !in dismissedNewsIds }
-        println("NewsUpdates: news ${eligible.size} active/undismissed of ${manifest.items.size}")
-        _stateFlow.value = _stateFlow.value.copy(newsItems = eligible, unreadNewsCount = eligible.size)
-    }
-
-    /** Fetch + parse the version manifest; `null` on any transport/parse error. */
-    private suspend fun fetchVersionManifest(): VersionManifest? {
-        if (USE_SAMPLE_DATA) {
-            println("NewsUpdates: USE_SAMPLE_DATA on — using sample version manifest")
-            return SAMPLE_VERSION_MANIFEST
-        }
-        val body = runCatching {
-            val response = httpClient.get(manifestUrl)
-            if (!response.status.isSuccess()) {
-                println("NewsUpdates: version fetch failed: HTTP ${response.status}")
-                return null
-            }
-            response.bodyAsText()
-        }.getOrElse { t ->
-            println("NewsUpdates: version fetch failed: ${t.message ?: t::class.simpleName}")
-            return null
-        }
-        return runCatching { json.decodeFromString<VersionManifest>(body) }.getOrElse { t ->
-            println("NewsUpdates: version parse failed: ${t.message ?: t::class.simpleName}")
-            null
-        }
-    }
-
-    /** Fetch + parse the news manifest; `null` on any transport/parse error. */
-    private suspend fun fetchNewsManifest(): NewsManifest? {
-        if (USE_SAMPLE_DATA) {
-            println("NewsUpdates: USE_SAMPLE_DATA on — using sample news manifest")
-            return SAMPLE_NEWS_MANIFEST
-        }
-        val body = runCatching {
-            val response = httpClient.get(newsUrl)
-            if (!response.status.isSuccess()) {
-                println("NewsUpdates: news fetch failed: HTTP ${response.status}")
-                return null
-            }
-            response.bodyAsText()
-        }.getOrElse { t ->
-            println("NewsUpdates: news fetch failed: ${t.message ?: t::class.simpleName}")
-            return null
-        }
-        return runCatching { json.decodeFromString<NewsManifest>(body) }.getOrElse { t ->
-            println("NewsUpdates: news parse failed: ${t.message ?: t::class.simpleName}")
-            null
-        }
+    /**
+     * When it was checked last, by the person's own clock: "Checked at 21:34",
+     * or "Checked 22 December" on another day.
+     *
+     * @param state the state being drawn.
+     * @return the line at the bottom of the screen.
+     */
+    fun checkedText(state: State): String {
+        if (state.checkInProgress) return "Checking…"
+        if (state.failed) return "Could not check"
+        val at = Instant.fromEpochMilliseconds(state.lastCheckEpochMillis ?: return "Not checked yet").toLocalDateTime(timeZone())
+        if (at.date != today()) return "Checked ${inWords(at.date)}"
+        return "Checked at ${at.hour.toString().padStart(2, '0')}:${at.minute.toString().padStart(2, '0')}"
     }
 
     /**
-     * Compute how long to wait before the first check given the persisted
-     * last-check time: `0` to check immediately (first run, or a full interval
-     * has elapsed); otherwise the remaining interval, clamped to
-     * `[0, checkIntervalMillis]`.
+     * The date of [item] as a person says it: "22 December", or "Today".
+     *
+     * @param item the news item being drawn.
+     * @return the words, the date as published when it is no ISO date, or `null`
+     *   when it has none.
      */
-    private fun initialDelayMillis(lastCheckEpochMillis: Long?): Long {
-        val sinceLast = lastCheckEpochMillis?.let {
-            Clock.System.now().toEpochMilliseconds() - it
-        } ?: return 0L
-        if (sinceLast >= checkIntervalMillis) return 0L
-        return (checkIntervalMillis - sinceLast).coerceIn(0L, checkIntervalMillis)
+    fun dateText(item: NewsItem): String? {
+        val said = item.date ?: return null
+        val date = runCatching { LocalDate.parse(said) }.getOrNull() ?: return said
+        return if (date == today()) "Today" else inWords(date)
     }
 
-    /** Render an epoch-millis timestamp as ISO-8601 for logs, or `"never"` for `null`. */
-    private fun isoOrNever(epochMillis: Long?): String =
-        if (epochMillis == null) "never" else Instant.fromEpochMilliseconds(epochMillis).toString()
+    /** "22 December", with the year when it is another one. */
+    private fun inWords(date: LocalDate): String =
+        "${date.dayOfMonth} ${MONTHS[date.monthNumber - 1]}" + if (date.year == today().year) "" else " ${date.year}"
+
+    private fun today(): LocalDate = Instant.fromEpochMilliseconds(now()).toLocalDateTime(timeZone()).date
+
+    // ── What is kept, and what is shown ──────────────────────────────
+
+    /** Persist [transform] and show the result. */
+    private suspend fun change(transform: (LocalState) -> LocalState) = show(repository.updateNewsState(transform))
+
+    /** Derive [State] from what is kept. */
+    private fun show(kept: LocalState) {
+        val newer = kept.versionsJson?.let(::newerBuild)
+        val offered = newer?.takeIf { it.latestVersionCode != kept.dismissedUpdateVersionCode }
+        val news = kept.newsJson?.let(::parseNews)?.items.orEmpty().filter { it.active }
+        _stateFlow.update {
+            it.copy(
+                updateAvailable = offered != null,
+                latestVersionName = offered?.latestVersionName,
+                infoUrl = offered?.url,
+                newsItems = news.filter { item -> item.id !in kept.dismissedNewsIds },
+                lastCheckEpochMillis = kept.lastCheckEpochMillis,
+                available = newer,
+                restorable = newer != null && offered == null || news.any { item -> item.id in kept.dismissedNewsIds },
+                seen = kept.seenNews,
+                known = kept.versionsJson != null,
+            )
+        }
+    }
+
+    /** This platform's build in [text], when it is newer than the running one. */
+    private fun newerBuild(text: String): PlatformVersionInfo? =
+        parseVersions(text)?.platforms?.get(platformId)?.takeIf { it.latestVersionCode > currentVersionCode }
+
+    /** `null` when [text] is no such file, or one of a later format than this build knows. */
+    private fun parseVersions(text: String): VersionManifest? =
+        runCatching { json.decodeFromString<VersionManifest>(text) }.getOrNull()
+            ?.takeIf { it.schemaVersion <= VersionManifest.SUPPORTED_SCHEMA_VERSION }
+
+    /** `null` when [text] is no such file, or one of a later format than this build knows. */
+    private fun parseNews(text: String): NewsManifest? =
+        runCatching { json.decodeFromString<NewsManifest>(text) }.getOrNull()
+            ?.takeIf { it.schemaVersion <= NewsManifest.SUPPORTED_SCHEMA_VERSION }
+
+    /** The text of one of the website's two files, or `null` when it could not be had. */
+    private suspend fun readFile(name: String, url: String): String? {
+        if (USE_SAMPLE_DATA) {
+            return if (name == VERSIONS_FILE) json.encodeToString(SAMPLE_VERSION_MANIFEST) else json.encodeToString(SAMPLE_NEWS_MANIFEST)
+        }
+        return try {
+            siteFile?.let { return it(name) }
+            val response = httpClient.get(url)
+            if (response.status.isSuccess()) response.bodyAsText() else null
+        } catch (stopped: CancellationException) {
+            throw stopped
+        } catch (t: Throwable) {
+            println("NewsUpdates: $name could not be read: ${t.message ?: t::class.simpleName}")
+            null
+        }
+    }
+
+    private companion object {
+        const val VERSIONS_FILE = "versions.json"
+        const val NEWS_FILE = "news.json"
+
+        val MONTHS = listOf(
+            "January", "February", "March", "April", "May", "June",
+            "July", "August", "September", "October", "November", "December",
+        )
+
+        /** A new version among [LocalState.seenNews]. No news item is called this. */
+        fun updateKey(code: Long): String = "update:$code"
+    }
 }

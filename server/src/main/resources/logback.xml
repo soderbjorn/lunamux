@@ -1,6 +1,6 @@
 <configuration>
     <property name="LOG_PORT" value="${lunamux.port:-8082}"/>
-    <property name="LOG_DIR" value="${user.home}/.termtastic/logs"/>
+    <property name="LOG_DIR" value="${lunamux.logDir:-${user.home}/.termtastic/logs}"/>
 
     <appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">
         <encoder>

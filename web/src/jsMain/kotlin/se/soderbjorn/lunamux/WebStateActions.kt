@@ -17,6 +17,7 @@
  */
 package se.soderbjorn.lunamux
 
+import se.soderbjorn.lunamux.client.newsupdates.MacUpdate
 import se.soderbjorn.lunula.web.applyTheme
 
 import se.soderbjorn.lunula.core.*
@@ -37,12 +38,23 @@ internal fun launchCmd(cmd: WindowCommand) {
 }
 
 /**
+ * Whether the user has agreed to a quit that also stops the server, so that
+ * losing the connection is expected. Set by main.kt's quit-confirmation
+ * handler, and cleared when the main process says the quit was called off.
+ *
+ * @see updateAggregateStatus
+ */
+internal var quittingWithServer = false
+
+/**
  * Checks all PTY connection states and shows/hides the disconnected
  * modal accordingly.
  */
 internal fun updateAggregateStatus() {
     val ptyDisconnected = connectionState.values.any { it == "disconnected" }
-    if (!windowSocketConnected || ptyDisconnected) showDisconnectedModal()
+    // The server is stopped on purpose while an update restarts the app, and by a quit that was asked to.
+    val expected = quittingWithServer || MacUpdater.update.step == MacUpdate.Step.RESTARTING
+    if ((!windowSocketConnected || ptyDisconnected) && !expected) showDisconnectedModal()
     else hideDisconnectedModal()
 }
 
@@ -336,6 +348,66 @@ internal fun buildXtermTheme(): dynamic {
 }
 
 /**
+ * Whether the toolkit's Tone setting (Active window: Tone) is in effect, read
+ * from the `data-dt-focus` stamp the shell puts on `:root` for the active
+ * appearance mode (the user's pick, then the app default, then Accent).
+ *
+ * Read from the DOM rather than from [appVm] so it can never disagree with
+ * what the toolkit's CSS is actually drawing — the stamp is the resolved
+ * value for whichever of dark and light mode is active. Called by
+ * [buildPaneXtermTheme].
+ *
+ * @return `true` under Tone, `false` under Accent.
+ */
+internal fun isToneFocusStyle(): Boolean {
+    val root = kotlinx.browser.document.documentElement as? HTMLElement ?: return false
+    return se.soderbjorn.lunula.web.appliedAppearance(root).focusStyle == FocusStyle.Tone
+}
+
+/**
+ * The xterm.js theme for a live terminal window in the 2D layout: exactly
+ * [buildXtermTheme] under an Accent active window, and the same theme with a
+ * fully transparent background under Tone.
+ *
+ * Under Tone the toolkit colours each window body by focus
+ * (`--t-window-active` for the active window, `--t-window-idle` for the rest)
+ * and Lunamux's pane roots follow it through `--dt-window-bg` (see
+ * `styles.css`). xterm's DOM
+ * renderer paints `theme.background` on its viewport, so the canvas has to
+ * go transparent too for the terminal to dim and brighten with its window.
+ * Doing it in CSS keeps focus changes free: no per-focus theme pushes, and
+ * the colour follows the toolkit's own transitions.
+ *
+ * The transparent colour keeps the surface's RGB (`rgba(r, g, b, 0)`), so
+ * everything xterm derives from the background still matches Classic:
+ * inverse-video text (drawn in the opaque background colour), the opaque
+ * selection blend and the `minimumContrastRatio` check. Lunamux uses xterm's
+ * default DOM renderer, which honours an alpha background without
+ * `allowTransparency` (that option only concerns the canvas/WebGL addons,
+ * which Lunamux does not load).
+ *
+ * Called by [applyThemeToTerminals] and by the terminal factory in
+ * `LayoutBuilder.kt`. Other xterm instances (3D world, overview thumbnails,
+ * pane-type previews) keep [buildXtermTheme], since they do not sit on a
+ * window body coloured by the Tone setting.
+ *
+ * @return a dynamic xterm.js `ITheme` object.
+ * @see buildXtermTheme
+ * @see isToneFocusStyle
+ */
+internal fun buildPaneXtermTheme(): dynamic {
+    val base = buildXtermTheme()
+    if (isToneFocusStyle()) {
+        val surface = currentWorldTheme().surface
+        val r = (surface shr 16) and 0xFFL
+        val g = (surface shr 8) and 0xFFL
+        val b = surface and 0xFFL
+        base["background"] = "rgba($r, $g, $b, 0)"
+    }
+    return base
+}
+
+/**
  * Updates the CSS appearance classes on `<body>` based on the current
  * theme/appearance state and emits all 19 semantic `--t-*` CSS custom
  * properties on `:root` via the toolkit's [applyTheme].
@@ -381,9 +453,16 @@ internal fun applyAppearanceClass() {
 
 /**
  * Applies the current xterm theme to all registered terminal instances.
+ *
+ * Called on every theme change ([applyAll], and again after the toolkit's
+ * apply pass in `refreshAndApplyActiveTheme`) and when a style setting
+ * changes (the settings collector in `main.kt`), since the background depends
+ * on the Active window setting.
  */
 internal fun applyThemeToTerminals() {
-    val globalTheme = buildXtermTheme()
+    // The pane variant: identical to [buildXtermTheme] under Accent, with a
+    // transparent background under Tone (see [buildPaneXtermTheme]).
+    val globalTheme = buildPaneXtermTheme()
     for ((_, entry) in terminals) {
         entry.term.options.theme = globalTheme
     }

@@ -1,3 +1,7 @@
+/*
+ * Changed for Lunamux from the version in Termux: extends TerminalSessionClientBase, which has the calls that
+ * need no Android; copying and pasting are two calls. See LICENSE.md in this module.
+ */
 package com.termux.terminal;
 
 /**
