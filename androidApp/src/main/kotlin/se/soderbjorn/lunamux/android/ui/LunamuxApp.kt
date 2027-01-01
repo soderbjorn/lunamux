@@ -35,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,7 +48,14 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.NavType
 import androidx.navigation.navArgument
+import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.ui.Modifier
+import androidx.core.view.WindowCompat
 import androidx.compose.runtime.collectAsState
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.rememberCoroutineScope
@@ -121,11 +129,13 @@ fun LunamuxApp(applicationContext: Context) {
                 colorScheme = if (!isColorLight(onboardingTheme.surface)) LunamuxDarkColorScheme else LunamuxLightColorScheme,
             ) {
                 CompositionLocalProvider(LocalUiSettings provides onboardingTheme) {
-                    OnboardingScreen(
-                        onFinish = {
-                            onboardingScope.launch { repository.setOnboardingSeen(true) }
-                        },
-                    )
+                    InsideSystemBars(onLight = isColorLight(onboardingTheme.surface)) {
+                        OnboardingScreen(
+                            onFinish = {
+                                onboardingScope.launch { repository.setOnboardingSeen(true) }
+                            },
+                        )
+                    }
                 }
             }
             return
@@ -247,6 +257,7 @@ fun LunamuxApp(applicationContext: Context) {
         colorScheme = colorScheme,
     ) {
       CompositionLocalProvider(LocalUiSettings provides theme) {
+       InsideSystemBars(onLight = !effectiveDark) {
        // The dive transition's shared-element overlay lives at this layout; the
        // scope is published so the two ends (overview card, terminal box) can
        // attach diveSharedBounds without threading receivers through screens.
@@ -440,6 +451,32 @@ fun LunamuxApp(applicationContext: Context) {
         }
         }
        }
+       }
       }
     }
+}
+
+/**
+ * Lays [content] out clear of the system bars and the keyboard, on the theme's
+ * own background, so that the strips behind the clock and the navigation bar
+ * belong to the app. Used by [LunamuxApp] around everything it shows.
+ *
+ * @param onLight whether that background is light, and the clock and icons
+ *   therefore have to be dark. It follows the theme, which need not match the
+ *   device's light or dark setting.
+ * @param content the app's screens.
+ * @see SidebarBackground
+ */
+@Composable
+private fun InsideSystemBars(onLight: Boolean, content: @Composable () -> Unit) {
+    val window = LocalActivity.current?.window
+    SideEffect {
+        if (window != null) {
+            WindowCompat.getInsetsController(window, window.decorView).run {
+                isAppearanceLightStatusBars = onLight
+                isAppearanceLightNavigationBars = onLight
+            }
+        }
+    }
+    Box(Modifier.fillMaxSize().background(SidebarBackground).safeDrawingPadding()) { content() }
 }

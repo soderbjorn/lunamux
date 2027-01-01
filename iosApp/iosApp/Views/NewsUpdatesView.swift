@@ -15,6 +15,7 @@ import SwiftUI
 struct NewsUpdatesView: View {
     @State private var viewModel = NewsUpdatesViewModel.shared
     @Environment(\.openURL) private var openURL
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         List {
@@ -50,7 +51,10 @@ struct NewsUpdatesView: View {
         .navigationTitle("News & Updates")
         .navigationBarTitleDisplayMode(.large)
         .toolbarBackground(Palette.background, for: .navigationBar)
-        .toolbarColorScheme(.dark, for: .navigationBar)
+        .toolbarColorScheme(
+            Palette.backgroundIsDark(systemIsDark: colorScheme == .dark) ? .dark : .light,
+            for: .navigationBar
+        )
         .onDisappear { viewModel.markSeen() }
     }
 
