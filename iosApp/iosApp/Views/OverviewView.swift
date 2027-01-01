@@ -1,26 +1,58 @@
 import SwiftUI
+import QuartzCore
 import Client
 
 /// Name of the stable canvas coordinate space edit-mode move/resize drags are
 /// measured in (see the note on `ExposeCanvas`'s `.coordinateSpace`).
 private let overviewCanvasSpace = "overviewCanvas"
 
-/// Graphical "overview" mode for the Sessions screen (issues #44, #58): a
-/// miniaturised, *interactive* replica of the web/Electron tabs-and-panes
-/// experience, ported from the Android `OverviewContent` composable.
+/// The switcher's vertical rhythm: the gap above the cards, between the cards
+/// and the dock, and below the dock, all the same, so the dock reads as one of
+/// three evenly spaced bands rather than as stuck to the bottom edge.
+private let switcherEdgeGap: CGFloat = 12
+
+/// Corner radius of a switcher card.
+private let switcherCardCorner: CGFloat = 20
+
+/// Distance between two cards. Constant across the zoom levels: at
+/// ``SwitcherZoom/out`` a proportional gap left the cards nearly touching.
+private let switcherCardGap: CGFloat = 16
+
+/// How much of a card has to be on screen for a tap on it to open it rather than
+/// merely centre it. Above half, it is the card the user is looking at.
+private let cardTapDiveFraction: CGFloat = 0.55
+
+/// How long after a dive another is ignored, so two handlers seeing one tap
+/// cannot push two terminals — short enough that a dive interrupted by Back does
+/// not leave the switcher unable to open anything.
+private let diveDebounce: CFTimeInterval = 0.4
+
+/// Graphical "overview" mode for the Sessions screen (issues #44, #58), in the
+/// **app-switcher idiom** — the iOS port of Android's `OverviewContent`.
 ///
-/// A swipeable strip of tab chips sits at the top; below it a paging canvas
-/// shows the active tab's panes laid out by their toolkit-owned fractional
-/// geometry, each hosting a live miniature (terminal / file-browser / git).
-/// Window management (issue #58) is layered on the canvas:
-///  - Tapping a pane focuses it and drills into that pane's full-screen route.
+/// One rounded card per tab (each a scaled exposé of that tab's pane layout,
+/// with live terminal previews) sits in a free-flinging, centre-snapping row, so
+/// moving across many tabs is one gesture; a labelled tab dock below follows the
+/// row for orientation and direct jumps (see `TabDock`). Pinching the row moves
+/// it between three card sizes (`SwitcherZoom`), from one card to read to a row
+/// to survey.
+///
+/// **Browsing is not committing.** Flinging the row never activates a tab
+/// server-side; only opening a pane does, exactly like the OS switcher, where
+/// scrubbing through cards changes nothing until you pick one. The browsed card
+/// is published as `OverviewViewModel.browsedTabId`, so the toolbar's New window
+/// and Layout act on the card the user is looking at.
+///
+/// Window management (issue #58) is layered on the centred card's canvas:
+///  - Tapping a pane focuses it and opens its full-screen route — for a terminal
+///    with a zoom out of the pane (see `DiveTransition`).
 ///  - Long-pressing a pane opens a **context menu** (Open / Maximize / Restore /
 ///    Minimize / Move or resize / Rename / Close).
-///  - "Move or resize" enters a single **edit-layout mode** where every pane can
-///    be freely dragged to move and resized by its bottom-right handle; a banner
-///    offers Done.
-///  - Minimized panes leave the canvas and appear in a bottom **dock** strip;
-///    tapping a dock chip restores the pane.
+///  - "Move or resize" expands that tab to the full surface in an **edit-layout
+///    mode** where every pane can be dragged and corner-resized; a banner offers
+///    Done.
+///  - Minimized panes appear in a strip at the bottom of their card; tapping one
+///    restores it.
 ///
 /// All decisions (geometry maths, `LAYOUT_STATE` authoring, the edit/drag state)
 /// live in the shared `OverviewBackingViewModel` (via `OverviewViewModel`) so
@@ -29,21 +61,28 @@ private let overviewCanvasSpace = "overviewCanvas"
 /// Layout actions drive the same instance.
 ///
 /// - SeeAlso: `OverviewViewModel`
+/// - SeeAlso: `SwitcherMotion`
+/// - SeeAlso: `TabDock`
 /// - SeeAlso: `MiniTerminalRegistry`
 struct OverviewView: View {
     /// Shared overview model, hoisted from `TreeView` so the toolbar shares it.
     @Bindable var viewModel: OverviewViewModel
-    var onOpenTerminal: (String) -> Void
+    /// Open a terminal pane, by session id and pane (leaf) id.
+    var onOpenTerminal: (String, String) -> Void
     var onOpenFileBrowser: (String) -> Void
     var onOpenGit: (String) -> Void
 
     /// One registry for the whole overview: it owns the terminal miniatures'
-    /// sockets/emulators so they survive tab swipes. Created on appear once a
-    /// live client is available, torn down on disappear.
+    /// sockets/emulators so they survive the row being flung. Created on appear
+    /// once a live client is available, torn down on disappear.
     @State private var registry: MiniTerminalRegistry?
-    /// The paged `TabView`'s selection, kept in sync with the server's active
-    /// tab in both directions (chip tap / external change ⇄ swipe).
-    @State private var selection: String = ""
+
+    /// The zoom posture the row is laid out at, read from local state once: from
+    /// then on the row owns it, and a pinch is the only thing that changes it.
+    @State private var zoom: SwitcherZoom = .persisted
+
+    /// When the last dive happened, for ``diveDebounce``.
+    @State private var lastDive: CFTimeInterval = 0
 
     /// Rename / close targets raised from a pane's (or dock chip's) context
     /// menu. Drive the rename alert and the close confirmation dialog.
@@ -57,122 +96,194 @@ struct OverviewView: View {
     @State private var renameTabText: String = ""
     @State private var closeTabTarget: PaneTarget?
 
+    /// The system appearance; the thumbnails' palette follows it.
+    @Environment(\.colorScheme) private var colorScheme
+
+    /// The row's position and physics, owned by the view-model.
+    private var motion: SwitcherMotion { viewModel.switcher }
+
     var body: some View {
-        GeometryReader { rootGeo in
-            Group {
-                if !viewModel.isConnected {
-                    placeholder("Disconnected")
-                } else if viewModel.tabs.isEmpty {
-                    placeholder("No tabs")
-                } else {
-                    VStack(spacing: 0) {
-                        // Hide the tab strip while editing layout: the move/resize
-                        // gestures own the screen, and the strip's chips would
-                        // compete for taps.
-                        if viewModel.editTabId == nil {
-                            OverviewTabStrip(
-                                tabs: viewModel.tabs,
-                                unlistedTabs: viewModel.unlistedTabs,
-                                activeTabId: viewModel.activeTabId,
-                                closeEnabled: viewModel.tabs.count > 1,
-                                onSelect: { viewModel.setActiveTab($0) },
-                                onRename: { tab in
-                                    renameTabText = tab.title
-                                    renameTabTarget = PaneTarget(id: tab.id, title: tab.title)
-                                },
-                                onToggleHidden: { tab in
-                                    viewModel.setTabHidden(tabId: tab.id, hidden: !tab.isHidden)
-                                },
-                                onToggleSidebarHidden: { tab in
-                                    viewModel.setTabHiddenFromSidebar(
-                                        tabId: tab.id, hidden: !tab.isHiddenFromSidebar
-                                    )
-                                },
-                                onClose: { tab in
-                                    closeTabTarget = PaneTarget(id: tab.id, title: tab.title)
-                                }
-                            )
-                        } else {
-                            EditBanner { viewModel.exitEdit() }
-                        }
-                        pager(bottomInset: rootGeo.safeAreaInsets.bottom)
-                    }
-                }
-            }
+        content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .background(Palette.background)
-        .onAppear {
-            if registry == nil, let client = ConnectionHolder.shared.client {
-                registry = MiniTerminalRegistry(client: client)
-            }
-            viewModel.start()
-        }
-        .onDisappear {
-            viewModel.stop()
-            registry?.close()
-            registry = nil
-        }
-        .onChange(of: viewModel.activeTabId) { _, newValue in
-            if let newValue, newValue != selection { selection = newValue }
-        }
-        .onChange(of: selection) { _, newValue in
-            if !newValue.isEmpty, newValue != viewModel.activeTabId {
-                viewModel.setActiveTab(newValue)
-            }
-        }
-        .modifier(OverviewDialogs(
-            renameTarget: $renameTarget,
-            renameText: $renameText,
-            closeTarget: $closeTarget,
-            onClose: { viewModel.closePane(paneId: $0) },
-            renameTabTarget: $renameTabTarget,
-            renameTabText: $renameTabText,
-            closeTabTarget: $closeTabTarget
-        ))
-    }
-
-    /// The paging canvas. When a tab is in edit mode its page must not swipe
-    /// (so horizontal drags move panes instead of flipping tabs); a `.page`
-    /// TabView can't disable paging per-page, so edit mode swaps to a single
-    /// non-paging canvas for the active tab.
-    @ViewBuilder
-    private func pager(bottomInset: CGFloat) -> some View {
-        if viewModel.editTabId != nil,
-           let tab = viewModel.tabs.first(where: { $0.id == viewModel.editTabId }) {
-            canvas(for: tab, bottomInset: bottomInset)
-        } else {
-            TabView(selection: $selection) {
-                ForEach(viewModel.tabs, id: \.id) { tab in
-                    canvas(for: tab, bottomInset: bottomInset).tag(tab.id)
+            .background(Palette.background)
+            .onAppear {
+                if registry == nil, let client = ConnectionHolder.shared.client {
+                    registry = MiniTerminalRegistry(client: client)
                 }
+                viewModel.start()
+                syncRow()
             }
-            .tabViewStyle(.page(indexDisplayMode: .never))
+            .onDisappear {
+                viewModel.stop()
+                registry?.close()
+                registry = nil
+                viewModel.browsedTabId = nil
+            }
+            .onChange(of: viewModel.tabs.map(\.id)) { _, ids in
+                // A tab being edited can go away under us — closed or hidden from
+                // another client, or a world switch. Nothing would render its edit
+                // surface then, so leave edit mode.
+                if let editing = viewModel.editTabId, !ids.contains(editing) {
+                    viewModel.exitEdit()
+                }
+                syncRow()
+            }
+            .onChange(of: viewModel.worldId) { _, _ in syncRow() }
+            .onChange(of: viewModel.activeTabId) { _, id in followServerActiveTab(id) }
+            .onChange(of: motion.centeredIndex) { _, _ in publishBrowsedTab() }
+            .onChange(of: colorScheme) { _, _ in registry?.paletteChanged() }
+            .modifier(OverviewDialogs(
+                renameTarget: $renameTarget,
+                renameText: $renameText,
+                closeTarget: $closeTarget,
+                onClose: { viewModel.closePane(paneId: $0) },
+                renameTabTarget: $renameTabTarget,
+                renameTabText: $renameTabText,
+                closeTabTarget: $closeTabTarget
+            ))
+    }
+
+    /// The disconnected / empty placeholders, the full-surface edit canvas, or
+    /// the switcher card row over its dock.
+    @ViewBuilder
+    private var content: some View {
+        if !viewModel.isConnected {
+            placeholder("Disconnected")
+        } else if viewModel.tabs.isEmpty {
+            placeholder("No tabs")
+        } else if let editing = viewModel.tabs.first(where: { $0.id == viewModel.editTabId }) {
+            // Editing expands the tab to the full surface, so move and resize keep
+            // their precision; the dock is hidden because its chips would compete
+            // for the drags.
+            VStack(spacing: 0) {
+                EditBanner { viewModel.exitEdit() }
+                canvas(for: editing, editing: true)
+            }
+        } else {
+            VStack(spacing: 0) {
+                SwitcherCardRow(
+                    tabs: viewModel.tabs,
+                    motion: motion,
+                    zoom: $zoom,
+                    onCenter: { motion.scroll(to: $0) },
+                    onDiveTab: { diveIntoTab($0) }
+                ) { tab in
+                    canvas(for: tab, editing: false)
+                }
+                .padding(.top, switcherEdgeGap)
+
+                TabDock(
+                    tabs: viewModel.tabs,
+                    unlistedTabs: viewModel.unlistedTabs,
+                    motion: motion,
+                    closeEnabled: viewModel.tabs.count > 1,
+                    onCenter: { motion.scroll(to: $0) },
+                    onDive: { diveIntoTab($0) },
+                    onActivateUnlisted: { viewModel.setActiveTab($0) },
+                    onRename: { tab in
+                        renameTabText = tab.title
+                        renameTabTarget = PaneTarget(id: tab.id, title: tab.title)
+                    },
+                    onToggleHidden: { tab in
+                        viewModel.setTabHidden(tabId: tab.id, hidden: !tab.isHidden)
+                    },
+                    onToggleSidebarHidden: { tab in
+                        viewModel.setTabHiddenFromSidebar(tabId: tab.id, hidden: !tab.isHiddenFromSidebar)
+                    },
+                    onClose: { tab in
+                        closeTabTarget = PaneTarget(id: tab.id, title: tab.title)
+                    }
+                )
+                .padding(.vertical, switcherEdgeGap)
+            }
         }
     }
 
-    /// The exposé canvas + dock for one tab, wired to this view's callbacks.
-    private func canvas(for tab: Client.OverviewBackingViewModel.OverviewTab, bottomInset: CGFloat) -> some View {
+    /// The exposé canvas for one tab, wired to this view's callbacks — shared by
+    /// a switcher card and the full-surface edit canvas.
+    private func canvas(for tab: Client.OverviewBackingViewModel.OverviewTab, editing: Bool) -> some View {
         ExposeCanvas(
             tab: tab,
-            editing: viewModel.editTabId == tab.id,
+            editing: editing,
             drag: viewModel.drag?.tabId == tab.id ? viewModel.drag : nil,
-            bottomInset: bottomInset,
             registry: registry,
             viewModel: viewModel,
-            onOpen: { pane in open(pane, in: tab.id) },
+            onOpen: { pane in divePane(tab, pane) },
             onRename: { leaf in beginRename(leaf) },
             onClose: { leaf in closeTarget = PaneTarget(id: leaf.id, title: leaf.title) }
         )
     }
 
-    /// Focus the pane, then drill into its full-screen route.
-    private func open(_ pane: Client.OverviewBackingViewModel.OverviewPane, in tabId: String) {
-        viewModel.focusPane(tabId: tabId, paneId: pane.leaf.id)
+    // MARK: Row ↔ model
+
+    /// Keep the row in step with the tab list: adopt its count, and centre the
+    /// active tab the first time a world's tabs arrive (a world shows a disjoint
+    /// tab list, so its index from another world means nothing).
+    ///
+    /// The row's position lives in the view-model, so coming back from a pane
+    /// leaves it where it was rather than re-seeding it.
+    private func syncRow() {
+        let tabs = viewModel.tabs
+        motion.setCount(tabs.count)
+        guard !tabs.isEmpty else { return }
+        let worldKey = viewModel.worldId ?? ""
+        if viewModel.switcherSeededWorld != worldKey {
+            viewModel.switcherSeededWorld = worldKey
+            motion.jump(to: tabs.firstIndex { $0.id == viewModel.activeTabId } ?? 0)
+        }
+        publishBrowsedTab()
+    }
+
+    /// One-way server→row sync: an external active-tab change (desktop, another
+    /// phone, an unlisted tab picked from the dock) re-centres the row — but never
+    /// mid-gesture, where the user's fling wins over a remote echo. Keyed on
+    /// *which* tab is active, so closing a tab ahead of it does not yank the row.
+    private func followServerActiveTab(_ id: String?) {
+        syncRow()
+        guard let index = viewModel.tabs.firstIndex(where: { $0.id == id }) else { return }
+        if !motion.isInteracting, motion.restingIndex != index {
+            motion.scroll(to: index)
+        }
+    }
+
+    /// Publish the browsed card, so the toolbar targets what the user sees.
+    private func publishBrowsedTab() {
+        let tabs = viewModel.tabs
+        let index = motion.centeredIndex
+        let id = tabs.indices.contains(index) ? tabs[index].id : nil
+        if viewModel.browsedTabId != id { viewModel.browsedTabId = id }
+    }
+
+    // MARK: Diving
+
+    /// Open `pane` — the ONLY thing that commits a tab server-side: activate the
+    /// tab (browsing never did), focus the pane, and navigate at once (the server
+    /// round-trip stays async). Debounced so one tap cannot push twice.
+    private func divePane(
+        _ tab: Client.OverviewBackingViewModel.OverviewTab,
+        _ pane: Client.OverviewBackingViewModel.OverviewPane
+    ) {
+        let now = CACurrentMediaTime()
+        guard now - lastDive > diveDebounce else { return }
+        lastDive = now
+        viewModel.activateAndFocus(tabId: tab.id, paneId: pane.leaf.id, activate: !tab.isActive)
         switch leafKind(pane.leaf) {
         case .fileBrowser: onOpenFileBrowser(pane.leaf.id)
         case .git: onOpenGit(pane.leaf.id)
-        case .terminal, .empty: onOpenTerminal(pane.leaf.sessionId)
+        case .terminal, .empty: onOpenTerminal(pane.leaf.sessionId, pane.leaf.id)
+        }
+    }
+
+    /// Open a tab rather than a specific pane: its focused pane, else the topmost.
+    /// Shared by the dock's centred chip and a tap on a readable neighbour card —
+    /// both mean "open the tab I can see".
+    private func diveIntoTab(_ tab: Client.OverviewBackingViewModel.OverviewTab) {
+        if let target = tab.panes.first(where: { $0.isFocused }) ?? tab.panes.max(by: { $0.z < $1.z }) {
+            divePane(tab, target)
+        } else if !tab.isActive {
+            // Every pane is docked, so there is nothing to open — activate the
+            // tab instead, or the tap reads as a dead button.
+            viewModel.setActiveTab(tab.id)
         }
     }
 
@@ -313,147 +424,222 @@ private struct OverviewDialogs: ViewModifier {
     }
 }
 
-// MARK: - Tab strip
 
-/// The top tab strip: a single horizontally-scrollable row of chips, the active
-/// tab outlined in the accent colour (web parity) with its aggregate status dot
-/// leading. Auto-scrolls to keep the active tab in view. Mirrors the Android
-/// `OverviewTabStrip`.
-private struct OverviewTabStrip: View {
+// MARK: - Switcher card row
+
+/// The app-switcher card row: one rounded card per tab, flung with momentum and
+/// a soft centre snap (see `SwitcherMotion`), pinchable between the three
+/// `SwitcherZoom` levels.
+///
+/// **A level is a real layout; only the pinch itself is a transform.** At rest
+/// the cards are laid out at the level's size, so thumbnails draw at that size
+/// and the dive's zoom grows out of the card's true frame. While a pinch is in
+/// flight the row previews the new size with a scale, and lands the layout on it
+/// when the fingers lift.
+///
+/// Only the cards near the centre exist, so a world of tabs does not open a
+/// socket per tab; the window moves once per card crossed, while the per-frame
+/// motion is a single offset in ``TrackOffset``, which reads the position without
+/// re-evaluating any card.
+///
+/// What a tap does depends on how much of a card is on screen: the centred card's
+/// panes take their own taps and menus; any other card is covered by a gate that
+/// opens it when you can actually read it (every visible neighbour, zoomed out)
+/// and only centres a sliver peeking in at the edge.
+private struct SwitcherCardRow<Card: View>: View {
     let tabs: [Client.OverviewBackingViewModel.OverviewTab]
-    let unlistedTabs: [Client.OverviewBackingViewModel.UnlistedTab]
-    let activeTabId: String?
-    let closeEnabled: Bool
-    let onSelect: (String) -> Void
-    let onRename: (Client.OverviewBackingViewModel.OverviewTab) -> Void
-    /// Flip the tab's hidden-from-tab-strip ("unlisted") flag.
-    let onToggleHidden: (Client.OverviewBackingViewModel.OverviewTab) -> Void
-    /// Flip the tab's hidden-from-sidebar flag (also hides it from the
-    /// sessions list, which mirrors the sidebar).
-    let onToggleSidebarHidden: (Client.OverviewBackingViewModel.OverviewTab) -> Void
-    let onClose: (Client.OverviewBackingViewModel.OverviewTab) -> Void
+    let motion: SwitcherMotion
+    /// The level the row is laid out at; a pinch writes it.
+    @Binding var zoom: SwitcherZoom
+    /// Centre the card at the given index.
+    let onCenter: (Int) -> Void
+    /// Open a tab's own target pane (its focused, else topmost).
+    let onDiveTab: (Client.OverviewBackingViewModel.OverviewTab) -> Void
+    /// A card's content for a tab (its exposé canvas).
+    @ViewBuilder let card: (Client.OverviewBackingViewModel.OverviewTab) -> Card
+
+    /// The in-pinch preview of the next level, as a multiple of the current one;
+    /// exactly 1 whenever no pinch is in flight.
+    @State private var preview: CGFloat = 1
+    /// Whether the titles above the cards show. Set the moment a pinch is
+    /// released rather than when the layout lands, so a title fades over the
+    /// settle instead of after it; there is no room above a card at
+    /// ``SwitcherZoom/in``, and only one card to be looking at.
+    @State private var titlesShown: Bool?
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(tabs, id: \.id) { tab in
-                        OverviewTabChip(
-                            title: tab.title,
-                            isActive: tab.id == activeTabId,
-                            aggregateState: tab.aggregateState
-                        )
-                        .id(tab.id)
-                        .onTapGesture { onSelect(tab.id) }
-                        .contextMenu {
-                            Button {
-                                onRename(tab)
-                            } label: {
-                                Label("Rename…", systemImage: "pencil")
-                            }
-                            // Listing toggles (issue #52 family): the strip flag
-                            // and the sidebar flag are orthogonal, so each gets
-                            // its own item labelled by its current state. The
-                            // wording mirrors the web/Electron overflow menu.
-                            Button {
-                                onToggleHidden(tab)
-                            } label: {
-                                Label(
-                                    tab.isHidden ? "Show in tab bar" : "Hide in tab bar",
-                                    systemImage: tab.isHidden ? "eye" : "eye.slash"
-                                )
-                            }
-                            Button {
-                                onToggleSidebarHidden(tab)
-                            } label: {
-                                Label(
-                                    tab.isHiddenFromSidebar
-                                        ? "Show in side bar" : "Hide in side bar",
-                                    systemImage: tab.isHiddenFromSidebar ? "eye" : "eye.slash"
-                                )
-                            }
-                            if closeEnabled {
-                                Button(role: .destructive) {
-                                    onClose(tab)
-                                } label: {
-                                    Label("Close Tab", systemImage: "xmark")
-                                }
-                            }
-                        }
-                    }
+        GeometryReader { geo in
+            let size = geo.size
+            let cardWidth = size.width * zoom.cardFraction
+            // Both dimensions, always: see SwitcherZoom for what happens to a
+            // thumbnail in a card narrowed at full height.
+            let cardHeight = size.height * zoom.cardScale
+            let stride = cardWidth + switcherCardGap
+            let centered = motion.centeredIndex
+            let range = visibleRange(width: size.width, cardWidth: cardWidth, stride: stride, centered: centered)
+            let showTitles = titlesShown ?? (zoom != .in)
 
-                    // Trailing `⋮` menu of unlisted (hidden) tabs. Selecting one
-                    // activates it — it then surfaces temporarily in the strip
-                    // (see OverviewBackingViewModel.project). Mirrors the
-                    // web/Mac far-right overflow menu. Shown only when some tabs
-                    // are unlisted.
-                    if !unlistedTabs.isEmpty {
-                        Menu {
-                            ForEach(unlistedTabs, id: \.id) { tab in
-                                Button {
-                                    onSelect(tab.id)
-                                } label: {
-                                    Label(
-                                        tab.title.isEmpty ? "(untitled)" : tab.title,
-                                        systemImage: "rectangle.stack"
-                                    )
-                                }
-                            }
-                        } label: {
-                            Image(systemName: "ellipsis")
-                                .rotationEffect(.degrees(90))
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundColor(Palette.textSecondary)
-                                .frame(width: 32, height: 28)
-                                .contentShape(Rectangle())
-                        }
-                        .accessibilityLabel("Unlisted tabs")
+            ZStack {
+                ForEach(range, id: \.self) { index in
+                    let tab = tabs[index]
+                    SwitcherCard(
+                        title: tab.title,
+                        showTitle: showTitles,
+                        gated: index != centered,
+                        onGateTap: {
+                            let fraction = visibleFraction(
+                                index: index, width: size.width, cardWidth: cardWidth, stride: stride
+                            )
+                            if fraction >= cardTapDiveFraction { onDiveTab(tab) } else { onCenter(index) }
+                        },
+                        onGateLongPress: { onCenter(index) }
+                    ) {
+                        card(tab)
                     }
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-            }
-            .background(Palette.background)
-            .onChange(of: activeTabId) { _, id in
-                guard let id else { return }
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    proxy.scrollTo(id, anchor: .center)
+                    .frame(width: cardWidth, height: cardHeight)
+                    .offset(x: CGFloat(index) * stride)
+                    .id(tab.id)
                 }
             }
+            .modifier(TrackOffset(motion: motion, stride: stride))
+            .frame(width: size.width, height: size.height)
+            .scaleEffect(preview)
+            .contentShape(Rectangle())
+            .gesture(dragGesture(stride: stride))
+            .simultaneousGesture(touchGesture)
+            .simultaneousGesture(pinchGesture)
         }
+    }
+
+    /// The cards worth building: everything that can be on screen from the
+    /// centred card's half-card of slack either way, at the previewed size.
+    private func visibleRange(width: CGFloat, cardWidth: CGFloat, stride: CGFloat, centered: Int) -> [Int] {
+        guard !tabs.isEmpty, stride > 0 else { return [] }
+        let previewScale = max(preview, 0.01)
+        let reach = (width / previewScale + cardWidth) / (2 * stride) + 0.5
+        let radius = Int(reach.rounded(.up))
+        let lo = max(0, centered - radius)
+        let hi = min(tabs.count - 1, centered + radius)
+        return lo <= hi ? Array(lo...hi) : []
+    }
+
+    /// How much of the card at `index` is on screen right now, 0…1. Measured at
+    /// tap time rather than tracked, because it only matters then.
+    private func visibleFraction(index: Int, width: CGFloat, cardWidth: CGFloat, stride: CGFloat) -> CGFloat {
+        guard cardWidth > 0 else { return 0 }
+        let centre = (CGFloat(index) - motion.position) * stride
+        let start = max(centre - cardWidth / 2, -width / 2)
+        let end = min(centre + cardWidth / 2, width / 2)
+        return min(max((end - start) / cardWidth, 0), 1)
+    }
+
+    /// The row's own drag. Attached to the row's fixed frame, not to the moving
+    /// track, so the translation is the finger's and not the finger's minus the
+    /// track sliding under it.
+    private func dragGesture(stride: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 10)
+            .onChanged { value in
+                motion.dragChanged(translation: value.translation.width, stride: stride)
+            }
+            .onEnded { value in
+                motion.dragEnded(velocity: value.velocity.width, stride: stride)
+            }
+    }
+
+    /// Every touch, for the press-stops-the-settle rule. Simultaneous, so the
+    /// panes' own taps and menus still see the same touch.
+    private var touchGesture: some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { _ in motion.touchDown() }
+            .onEnded { _ in motion.touchUp() }
+    }
+
+    /// The pinch between zoom levels. Clamped to the outermost and innermost
+    /// levels, so a pinch pushed past one stops dead rather than banking travel
+    /// it would have to give back before responding.
+    private var pinchGesture: some Gesture {
+        MagnifyGesture()
+            .onChanged { value in
+                motion.pinching = true
+                preview = min(
+                    max(value.magnification, SwitcherZoom.out.cardFraction / zoom.cardFraction),
+                    SwitcherZoom.in.cardFraction / zoom.cardFraction
+                )
+            }
+            .onEnded { _ in
+                let target = SwitcherZoom.nearest(zoom.cardFraction * preview)
+                let changed = target != zoom
+                withAnimation(.easeOut(duration: 0.2)) { titlesShown = target != .in }
+                // The layout lands on the new level as the preview returns to 1,
+                // in one animation, so the transform is gone by the time anything
+                // can be tapped. The position is a card index, so the centred
+                // card stays centred across the change of stride.
+                withAnimation(.spring(response: 0.3, dampingFraction: 1)) {
+                    zoom = target
+                    preview = 1
+                }
+                motion.pinching = false
+                motion.touchUp()
+                if changed { SwitcherZoom.persist(target) }
+            }
     }
 }
 
-/// One pill in the tab strip: an aggregate status dot (when working/waiting) and
-/// the tab title, accent-outlined and tinted while active.
-private struct OverviewTabChip: View {
+/// Shifts the card track by the row's position. The only view that reads the
+/// position on every frame of a fling: `content` is opaque here, so the cards
+/// inside are moved, never re-evaluated.
+private struct TrackOffset: ViewModifier {
+    let motion: SwitcherMotion
+    let stride: CGFloat
+
+    func body(content: Content) -> some View {
+        content.offset(x: -motion.position * stride)
+    }
+}
+
+/// One switcher card: the tab's canvas on a rounded, hairline-bordered surface,
+/// with its title in the slack above it.
+///
+/// No accent ring: the panes inside draw their own outline (accented when
+/// focused), so an accent around the card read as a double border. Which tab is
+/// server-active is said by its dock chip. The title is placed outside the card's
+/// frame rather than laid out above it, so the card's box stays exactly the card.
+private struct SwitcherCard<Content: View>: View {
     let title: String
-    let isActive: Bool
-    let aggregateState: String?
-    @Environment(\.horizontalSizeClass) private var hSize
+    let showTitle: Bool
+    /// Whether a gate covers the card (it is not the centred one).
+    let gated: Bool
+    let onGateTap: () -> Void
+    let onGateLongPress: () -> Void
+    @ViewBuilder let content: () -> Content
 
     var body: some View {
-        HStack(spacing: hSize.scaled(4)) {
-            if aggregateState != nil {
-                StatusDot(state: aggregateState, box: hSize.scaled(12))
+        let shape = RoundedRectangle(cornerRadius: switcherCardCorner)
+        content()
+            .background(Palette.surface.opacity(0.35))
+            .clipShape(shape)
+            .overlay(shape.stroke(Palette.textSecondary.opacity(0.22), lineWidth: 1))
+            .overlay {
+                if gated {
+                    // A card that is not the centred one still gets a gate, so a
+                    // pane's own taps and menu cannot fire on a card the row is not on.
+                    Color.clear
+                        .contentShape(shape)
+                        .onTapGesture(perform: onGateTap)
+                        .onLongPressGesture(perform: onGateLongPress)
+                }
             }
-            Text(title)
-                .font(hSize.pick(.subheadline, .title3))
-                .lineLimit(1)
-                .foregroundStyle(isActive ? Palette.headerAccent : Palette.textSecondary)
-        }
-        .padding(.horizontal, hSize.scaled(12))
-        .padding(.vertical, hSize.scaled(6))
-        .background(
-            Capsule().fill(isActive ? Palette.headerAccent.opacity(0.18) : Color.clear)
-        )
-        .overlay(
-            Capsule().stroke(
-                isActive ? Palette.headerAccent : Palette.textSecondary.opacity(0.4),
-                lineWidth: isActive ? 2 : 1
-            )
-        )
-        .contentShape(Capsule())
+            .overlay(alignment: .top) {
+                Text(title)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Palette.textSecondary)
+                    .lineLimit(1)
+                    .frame(height: 18)
+                    .padding(.horizontal, switcherCardCorner)
+                    .offset(y: -(7 + 18))
+                    .opacity(showTitle ? 1 : 0)
+                    .allowsHitTesting(false)
+            }
     }
 }
 
@@ -496,7 +682,6 @@ private struct ExposeCanvas: View {
     let editing: Bool
     /// The live drag iff it targets a pane in this tab, else `nil`.
     let drag: Client.OverviewBackingViewModel.Drag?
-    let bottomInset: CGFloat
     let registry: MiniTerminalRegistry?
     let viewModel: OverviewViewModel
     let onOpen: (Client.OverviewBackingViewModel.OverviewPane) -> Void
@@ -534,7 +719,7 @@ private struct ExposeCanvas: View {
             let margin: CGFloat = 8
             GeometryReader { geo in
                 let canvasW = geo.size.width - margin * 2
-                let canvasH = geo.size.height - margin * 2 - bottomInset
+                let canvasH = geo.size.height - margin * 2
                 ZStack(alignment: .topLeading) {
                     ForEach(tab.panes, id: \.leaf.id) { pane in
                         let dragging = drag?.paneId == pane.leaf.id
@@ -813,6 +998,8 @@ private struct MiniPane: View {
     /// Whether to lift the card (used for the pane being dragged in edit mode).
     var raised: Bool = false
     @Environment(\.horizontalSizeClass) private var hSize
+    /// The dive transition's namespace (see `DiveTransition`).
+    @Environment(\.diveNamespace) private var diveNamespace
 
     var body: some View {
         let highlighted = pane.isFocused || raised
@@ -868,7 +1055,10 @@ private struct MiniPane: View {
         case .git:
             MiniGitPane(paneId: pane.leaf.id)
         case .terminal, .empty:
+            // The dive grows out of this box — the content, not the whole card,
+            // because the other end is the terminal's content.
             MiniTerminalPane(registry: registry, sessionId: pane.leaf.sessionId)
+                .diveSource(id: pane.leaf.id, in: diveNamespace)
         }
     }
 }
@@ -890,41 +1080,37 @@ private func leafKind(_ leaf: Client.LeafNode) -> LeafKind {
 
 // MARK: - Terminal miniature
 
-/// Read-only terminal miniature: fills the pane with the most recent output
-/// lines at a legible monospace size, anchored to the bottom and growing upward
-/// (older lines clip off the top). A thin renderer — all socket/emulator
-/// lifecycle lives in the overview-scoped `MiniTerminalRegistry`. Mirrors the
-/// Android `MiniTerminalPane`.
+/// Read-only terminal miniature: the session's real screen — colours, columns,
+/// cursor — drawn by `TerminalThumbnail`, filling the pane's height and cropping
+/// the columns that overflow, the same fit the full-screen mirror uses. A thin
+/// renderer: all socket/emulator lifecycle lives in the overview-scoped
+/// `MiniTerminalRegistry`. Mirrors the Android `MiniTerminalPane`.
+///
+/// It tells the registry while it is on screen, so off-screen sessions keep
+/// their socket but stop paying for snapshots.
 private struct MiniTerminalPane: View {
     let registry: MiniTerminalRegistry?
     let sessionId: String
-    @Environment(\.horizontalSizeClass) private var hSize
 
     var body: some View {
         let theme = Palette.settings
         let bg = theme.map { Color(argb: $0.bg) } ?? Palette.background
-        let fg = theme.map { Color(argb: $0.text) } ?? Palette.textPrimary
-        let lines = registry?.box(for: sessionId).lines ?? []
+        // Seeded from the last-frame cache, so a card coming back paints its
+        // last-known screen while its socket reattaches.
+        let frame = registry?.box(for: sessionId).frame ?? MiniTerminalRegistry.lastFrame(for: sessionId)
 
-        bg
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .overlay(alignment: .bottomLeading) {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                        Text(line)
-                            // The shared terminal face, not `.system(design: .monospaced)`:
-                            // SF Mono carries no cascade list, so the terminal symbols the
-                            // primary face lacks (⏺, ⎿, …) fall through to Apple Color Emoji
-                            // and the preview fills with emoji buttons (#141).
-                            .font(TerminalFont.swiftUI(size: hSize.scaled(9)))
-                            .foregroundStyle(fg)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
+        TerminalThumbnail(frame: frame, fallbackBackground: bg)
+            // Attach for exactly as long as this view is on screen *and* the
+            // registry exists: the registry is created in the overview's
+            // onAppear, after this view's first appearance.
+            .task(id: registry.map { ObjectIdentifier($0) }) {
+                guard let registry else { return }
+                registry.attach(sessionId)
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 3_600_000_000_000)
                 }
-                .padding(.horizontal, hSize.scaled(4))
-                .padding(.vertical, hSize.scaled(2))
+                registry.detach(sessionId)
             }
-            .clipped()
     }
 }
 

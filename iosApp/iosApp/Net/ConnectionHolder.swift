@@ -269,6 +269,10 @@ final class ConnectionHolder {
         client?.close()
         client = nil
         Task { try? await ws?.close() }
+        // The thumbnail frame cache outlives any registry (it is process-wide,
+        // so returning to the overview paints instantly), so leaving a host would
+        // otherwise keep its rendered screens and seed the next host's overview.
+        MiniTerminalRegistry.clearFrameCache()
     }
 
     /// Self-reported identity for this device.

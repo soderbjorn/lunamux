@@ -45,7 +45,9 @@ final class OnboardingGate {
 enum Destination: Hashable {
     case tree
     case newsUpdates
-    case terminal(sessionId: String)
+    /// `diveSourceId` is the overview pane (leaf) id the terminal was opened
+    /// from, which its zoom transition grows out of; `nil` from the list.
+    case terminal(sessionId: String, diveSourceId: String?)
     case fileBrowserList(paneId: String, dirRelPath: String)
     case fileBrowserContent(paneId: String, relPath: String)
     case gitList(paneId: String)
@@ -62,6 +64,9 @@ struct RootNavigationView: View {
     /// `LocalRepository` so a fresh install shows the walkthrough and returning
     /// users skip straight to the host list.
     @State private var onboardingGate = OnboardingGate()
+    /// Shared by the overview's terminal panes and the terminal destination, so
+    /// opening a pane zooms out of it (see `DiveTransition`).
+    @Namespace private var diveNamespace
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -76,7 +81,10 @@ struct RootNavigationView: View {
                     TreeView(
                         viewModel: treeViewModel,
                         onOpenTerminal: { sessionId in
-                            path.append(Destination.terminal(sessionId: sessionId))
+                            path.append(Destination.terminal(sessionId: sessionId, diveSourceId: nil))
+                        },
+                        onDiveTerminal: { sessionId, paneId in
+                            path.append(Destination.terminal(sessionId: sessionId, diveSourceId: paneId))
                         },
                         onOpenFileBrowser: { paneId in
                             path.append(Destination.fileBrowserList(paneId: paneId, dirRelPath: ""))
@@ -96,10 +104,11 @@ struct RootNavigationView: View {
                 case .newsUpdates:
                     NewsUpdatesView()
 
-                case .terminal(let sessionId):
+                case .terminal(let sessionId, let diveSourceId):
                     TerminalScreen(sessionId: sessionId, onBack: {
                         path.removeLast()
                     })
+                    .diveDestination(id: diveSourceId, in: diveNamespace)
 
                 case .fileBrowserList(let paneId, let dirRelPath):
                     FileBrowserListView(
@@ -139,6 +148,7 @@ struct RootNavigationView: View {
                 }
             }
         }
+        .environment(\.diveNamespace, diveNamespace)
         .fullScreenCover(isPresented: Binding(
             get: { onboardingGate.shouldShow == true },
             set: { if !$0 { onboardingGate.shouldShow = false } }

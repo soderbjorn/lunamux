@@ -11,6 +11,7 @@ struct TerminalScreen: View {
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.horizontalSizeClass) private var hSize
 
     @State private var headerTitle: String = ""
     @State private var paneState: String?
@@ -33,6 +34,26 @@ struct TerminalScreen: View {
     /// [passive], debounced, so a momentary handoff blip doesn't flash the badge.
     @State private var showTakeOver: Bool = false
 
+    /// The session's last known screen, painted over the still-empty terminal
+    /// until its own output lands. Read once, when the screen is created, so the
+    /// dive's zoom has something to grow from the very first frame — the
+    /// terminal view does not even exist until `onAppear`. See ``DivePlaceholder``.
+    @State private var divePlaceholder: TerminalFrame?
+    /// Set once the terminal has drawn this session's own output.
+    @State private var firstOutputPainted = false
+    /// Safety net: a session that sends nothing after attach (or whose attach
+    /// never completes) must not keep a stale screen over the live one for ever.
+    @State private var placeholderExpired = false
+
+    /// - Parameters:
+    ///   - sessionId: the PTY session to show.
+    ///   - onBack: pops this screen.
+    init(sessionId: String, onBack: @escaping () -> Void) {
+        self.sessionId = sessionId
+        self.onBack = onBack
+        _divePlaceholder = State(initialValue: MiniTerminalRegistry.lastFrame(for: sessionId))
+    }
+
     /// Quiet threshold for the on-foreground PTY refresh: sessions that
     /// streamed output within the last few seconds are clearly alive and
     /// are left alone; everything else (idle or killed-while-suspended)
@@ -45,6 +66,7 @@ struct TerminalScreen: View {
             if let coord = coordinator {
                 TerminalViewRepresentable(coordinator: coord)
                     .ignoresSafeArea(.keyboard)
+                    .overlay { placeholderLayer(coord) }
                     .overlay(alignment: .bottomTrailing) {
                         if scrolledUp {
                             ScrollToBottomPill(hasNewOutput: hasNewOutput) {
@@ -101,7 +123,9 @@ struct TerminalScreen: View {
                     }
                 )
             } else {
-                Palette.background.ignoresSafeArea()
+                Palette.background
+                    .overlay { placeholderLayer(nil) }
+                    .ignoresSafeArea(edges: .bottom)
             }
         }
         .background(Palette.background)
@@ -163,6 +187,10 @@ struct TerminalScreen: View {
             setupTerminal()
             UIApplication.shared.isIdleTimerDisabled = true
         }
+        .task {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            placeholderExpired = true
+        }
         // Debounce the badge: governance can change hands twice in quick
         // succession during a handoff, and a badge that blinks on the way past
         // reads as a glitch. `.task(id:)` cancels and restarts on every flip, so
@@ -196,6 +224,34 @@ struct TerminalScreen: View {
             // the new appearance so the matching slot's terminal colours take
             // effect immediately, matching the SwiftUI chrome around it.
             coordinator?.applyThemeForAppearance(isDark: newScheme == .dark)
+        }
+    }
+
+    /// The dive placeholder over the terminal area: the session's last known
+    /// screen, pinned to the geometry the live terminal will draw at, faded out
+    /// once the terminal has drawn the session's own output.
+    ///
+    /// - Parameter coord: the coordinator, once it exists, for the live geometry.
+    /// - Returns: the placeholder, or nothing when there is no cached screen.
+    @ViewBuilder
+    private func placeholderLayer(_ coord: TerminalCoordinator?) -> some View {
+        if let frame = divePlaceholder {
+            let visible = !placeholderExpired && !firstOutputPainted
+            GeometryReader { geo in
+                TerminalThumbnail(
+                    frame: frame,
+                    fallbackBackground: Palette.background,
+                    pinnedTo: DivePlaceholder.geometry(
+                        frame: frame,
+                        box: geo.size,
+                        coordinator: coord,
+                        regularWidth: hSize == .regular
+                    )
+                )
+            }
+            .opacity(visible ? 1 : 0)
+            .animation(.easeOut(duration: 0.12), value: visible)
+            .allowsHitTesting(false)
         }
     }
 
@@ -254,6 +310,63 @@ struct TerminalScreen: View {
         coord.onPassiveChanged = { isPassive in
             DispatchQueue.main.async { self.passive = isPassive }
         }
+
+        // The terminal has drawn the session's own output: the placeholder goes.
+        coord.onFirstOutput = {
+            self.firstOutputPainted = true
+        }
+    }
+}
+
+// MARK: - Dive placeholder
+
+/// Where the dive placeholder draws the cached screen.
+///
+/// The placeholder is pinned to the geometry the live terminal will draw at
+/// rather than fitted to its box. Both fill the height, but the terminal's font is
+/// an integer point size with up to a line of slack centred around it, while a
+/// fitted thumbnail scales continuously — a couple of percent that would show as
+/// a shift and a resize exactly when the placeholder hands over.
+enum DivePlaceholder {
+    /// The live terminal's current geometry once it has one; until then, the
+    /// geometry it is about to adopt, predicted from the cached frame's own grid
+    /// — a session's width almost never changes between leaving it and coming
+    /// back, so the prediction is the answer the server gives moments later. A
+    /// grid this phone's own width is not mirrored, and keeps the user's font.
+    ///
+    /// - Parameters:
+    ///   - frame: the cached screen.
+    ///   - box: the terminal area's size.
+    ///   - coordinator: the terminal's coordinator, once it exists.
+    ///   - regularWidth: whether the canvas is iPad-roomy (picks the default font).
+    /// - Returns: the geometry to pin to, or `nil` (fit instead) for an empty box.
+    static func geometry(
+        frame: TerminalFrame,
+        box: CGSize,
+        coordinator: TerminalCoordinator?,
+        regularWidth: Bool
+    ) -> ThumbViewGeometry? {
+        if let live = coordinator?.presentationGeometry { return live }
+        guard box.width > 0, box.height > 0 else { return nil }
+        let userFont = coordinator?.currentFontSize
+            ?? TerminalCoordinator.defaultFontSize(regularWidth: regularWidth)
+        let natural = SwiftTermCellMetrics.naturalGrid(box: box, fontSize: userFont)
+        let passive = Client.PtyPresentation.shared.isPassive(
+            naturalCols: Int32(natural?.cols ?? 0),
+            serverCols: Int32(frame.cols),
+            driving: nil
+        )
+        if passive, let window = MirrorWindow.solve(
+            box: box, serverCols: frame.cols, serverRows: frame.rows, zoom: 1
+        ) {
+            return ThumbViewGeometry(fontSize: window.fontSize, cell: window.cell, offsetY: window.offsetY, panX: 0)
+        }
+        return ThumbViewGeometry(
+            fontSize: userFont,
+            cell: SwiftTermCellMetrics.cellDimension(fontSize: userFont),
+            offsetY: 0,
+            panX: 0
+        )
     }
 }
 
@@ -282,6 +395,10 @@ final class TerminalCoordinator: NSObject, TerminalViewDelegate, UIScrollViewDel
     var onScrollChanged: ((Bool) -> Void)?
     /// Fires when PTY output arrives while the user is scrolled up.
     var onNewOutputWhilePaused: (() -> Void)?
+    /// Fires once, on the main thread, after the terminal has drawn this
+    /// session's first output — the dive placeholder's cue to go.
+    var onFirstOutput: (() -> Void)?
+    private var firstOutputSeen = false
 
     private let flowObserver = Client.FlowObserver()
     private var pendingOutput: [[UInt8]] = []
@@ -439,7 +556,14 @@ final class TerminalCoordinator: NSObject, TerminalViewDelegate, UIScrollViewDel
         for chunk in pendingOutput {
             view.feed(byteArray: ArraySlice(chunk))
         }
+        if !pendingOutput.isEmpty { noteOutputDrawn() }
         pendingOutput.removeAll()
+
+        // While this screen is open it is the only thing that knows the
+        // session's current screen; the overview reads it from here as it
+        // reappears, so the dive's reverse zoom lands on what the user saw.
+        let sessionId = self.sessionId
+        MiniTerminalRegistry.setLiveSource({ [weak self] in self?.snapshot() }, for: sessionId)
 
         // Apply a server size that arrived before this view existed (the
         // ordered events stream no-ops a Size while terminalView is nil).
@@ -458,7 +582,7 @@ final class TerminalCoordinator: NSObject, TerminalViewDelegate, UIScrollViewDel
         // On a roomy iPad canvas (regular horizontal size class) the 12 pt phone
         // default reads tiny, so start a few points larger.
         let isRegularWidth = view.traitCollection.horizontalSizeClass == .regular
-        currentFontSize = isRegularWidth ? 15 : 12
+        currentFontSize = Self.defaultFontSize(regularWidth: isRegularWidth)
         // Applied through the geometry pass rather than directly, so the frame is
         // always sized for the font before the font is installed — SwiftTerm's
         // `font` setter derives a grid from the *current* frame (`resetFont`), so
@@ -503,6 +627,7 @@ final class TerminalCoordinator: NSObject, TerminalViewDelegate, UIScrollViewDel
                     let isReset = Self.containsTerminalReset(bytes)
 
                     tv.feed(byteArray: ArraySlice(bytes))
+                    self.noteOutputDrawn()
 
                     if isReset, let settings = Palette.settings {
                         self.applyTheme(settings)
@@ -1190,7 +1315,61 @@ final class TerminalCoordinator: NSObject, TerminalViewDelegate, UIScrollViewDel
         }
     }
 
+    /// Report the first drawn output once. Deferred a turn of the main loop so
+    /// the terminal has drawn before the placeholder over it starts to fade.
+    private func noteOutputDrawn() {
+        guard !firstOutputSeen else { return }
+        firstOutputSeen = true
+        DispatchQueue.main.async { [weak self] in self?.onFirstOutput?() }
+    }
+
+    /// The live screen as a thumbnail frame, for the overview's card (see
+    /// ``configureView(_:)``). The cursor is left out: SwiftTerm keeps its
+    /// visibility private, and a block drawn where a TUI hid its cursor is worse
+    /// than none on a screen that is only up for a moment.
+    ///
+    /// - Returns: the snapshot, or `nil` before the terminal view exists.
+    func snapshot() -> TerminalFrame? {
+        guard let view = terminalView else { return nil }
+        snapshotRevision += 1
+        return snapshotFrame(
+            view.getTerminal(),
+            palette: ThumbPalette.current(),
+            cursorVisible: false,
+            revision: snapshotRevision
+        )
+    }
+    private var snapshotRevision = 0
+
+    /// The geometry the terminal is drawn at right now — font, cell, and its
+    /// offset inside the host — or `nil` before the server's grid is known, when
+    /// the dive placeholder has to predict it instead.
+    var presentationGeometry: ThumbViewGeometry? {
+        guard serverGrid != nil, let fontSize = appliedFontSize else { return nil }
+        return ThumbViewGeometry(
+            fontSize: fontSize,
+            cell: mirrorWindow?.cell ?? SwiftTermCellMetrics.cellDimension(fontSize: fontSize),
+            offsetY: mirrorWindow?.offsetY ?? 0,
+            panX: mirrorWindow == nil ? 0 : mirrorPan
+        )
+    }
+
+    /// The user's own font size for a freshly opened terminal on this device —
+    /// what ``configureView(_:)`` starts at, before any pinch.
+    ///
+    /// - Parameter regularWidth: whether the canvas is iPad-roomy.
+    /// - Returns: the starting font size in points.
+    static func defaultFontSize(regularWidth: Bool) -> CGFloat {
+        regularWidth ? 15 : 12
+    }
+
     func teardown() {
+        // Leave the session's final screen in the cache, and stop offering a
+        // live one that is about to stop updating.
+        if let frame = snapshot() {
+            MiniTerminalRegistry.putFrame(frame, for: sessionId)
+        }
+        MiniTerminalRegistry.setLiveSource(nil, for: sessionId)
         stopFling()
         sizeVotes.cancel()
         flowObserver.clear()
