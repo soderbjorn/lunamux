@@ -30,6 +30,7 @@ struct LayoutSheet: View {
     let onSelect: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var hSize
 
     /// Tiles for the current pane count, computed once per presentation by the
@@ -78,7 +79,10 @@ struct LayoutSheet: View {
             .navigationTitle("Layout")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Palette.background, for: .navigationBar)
-            .toolbarColorScheme(.dark, for: .navigationBar)
+            .toolbarColorScheme(
+                Palette.backgroundIsDark(systemIsDark: colorScheme == .dark) ? .dark : .light,
+                for: .navigationBar
+            )
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
